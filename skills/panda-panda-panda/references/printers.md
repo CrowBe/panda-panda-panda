@@ -48,7 +48,7 @@ python3 "$SCRIPTS_ROOT/bambu_3mf_pack.py" audit --input "$PACKED_3MF"
 
 When the printer is unreachable or a spool sits on an external holder, pin nozzles by hand instead of `--ams-status`: `--filament-nozzles "1:right,2:right,5:left"` (or `"filament_nozzles": {"1": "right", "5": "left"}` in the manifest). Every filament the plate uses must be listed.
 
-`bambu_slice_gate.py slice --check-runway` compares the nozzle each filament was sliced for against the live AMS and blocks on a mismatch, alongside the usual gram runway check.
+`bambu_slice_gate.py slice --check-runway` compares the nozzle each filament was sliced for against the live AMS and blocks on a mismatch or missing assignment. For standalone H2D runway checks, pass the sliced `.gcode.3mf` to `--sliced`. A `result.json` file contains gram totals but lacks the nozzle map.
 
 ## Adding a printer
 

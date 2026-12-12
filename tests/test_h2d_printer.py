@@ -666,3 +666,26 @@ def test_runway_blocks_unknown_live_nozzle() -> None:
     report = bambu_preflight.evaluate_runway({1: 1.0}, status, filament_nozzles={1: RIGHT})
     assert report["verdict"] == "BLOCKED"
     assert "no known nozzle" in report["blockers"][0]
+
+
+def test_rgb_only_flush_has_no_dataset_surcharge() -> None:
+    # Across both dataset thresholds, these grays use the 60 mm3 RGB floor plus 130 mm3 melt zone.
+    for source in ("#B3B3B3", "#B4B4B4", "#B5B5B5"):
+        for target in ("#000000", "#202020", "#4A4A4A", "#4B4B4B", "#4C4C4C"):
+            assert bambu_3mf_pack.estimate_flush_volume(source, target, 130.0) == 190
+
+
+def test_h2d_runway_requires_complete_nozzle_map(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    result = tmp_path / "result.json"
+    result.write_text(json.dumps({"sliced_plates": [{"filaments": [{"id": 1, "total_used_g": 1}]}]}))
+    status = tmp_path / "status.json"
+    status.write_text(json.dumps(_h2d_raw_status(model="")))
+    assert bambu_preflight.main(["runway", "--sliced", str(result), "--printer", "h2d",
+                                 "--status-file", str(status)]) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["verdict"] == "BLOCKED"
+    assert "filament slots [1]" in report["blockers"][0]
+    live = bambu_preflight.normalize_printer_status(_h2d_raw_status())
+    partial = bambu_preflight.evaluate_runway({1: 1, 5: 1}, live, filament_nozzles={1: RIGHT})
+    assert partial["verdict"] == "BLOCKED"
+    assert "filament slots [5]" in partial["blockers"][0]

@@ -405,12 +405,23 @@ def evaluate_runway(
     status: Dict[str, Any],
     margin: float = DEFAULT_RUNWAY_MARGIN,
     filament_nozzles: Optional[Mapping[int, int]] = None,
+    printer: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Compare required per-slot filament grams (and, on multi-nozzle printers, nozzles) against live AMS status."""
     slot_map = {int(s["slot"]): s for s in status.get("ams_slots") or []}
     checks: List[Dict[str, Any]] = []
     blockers: List[str] = []
     warnings: List[str] = []
+
+    device = status.get("printer") or {}
+    profile = bambu_printers.printer_from_model(printer or device.get("profile") or device.get("model"))
+    if profile and profile.is_multi_nozzle:
+        missing = sorted(set(required_grams) - set(filament_nozzles or {}))
+        if missing:
+            blockers.append(
+                f"Cannot verify {profile.name} nozzle assignments for filament slots {missing}. "
+                "Use a sliced .gcode.3mf with a complete filament map instead of result.json alone."
+            )
 
     for slot in sorted(required_grams):
         needed = round(float(required_grams[slot]), 2)
@@ -578,7 +589,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 cli_override=args.bambu_cli, host_override=args.host, status_file=args.status_file, printer=args.printer or printer
             )
             result = evaluate_runway(
-                required, status, margin=args.margin, filament_nozzles=nozzles
+                required, status, margin=args.margin, filament_nozzles=nozzles, printer=args.printer or printer
             )
             print(json.dumps(result, indent=2))
             return 0 if result["verdict"] in ("PROCEED", "UNKNOWN_RUNWAY") else 2

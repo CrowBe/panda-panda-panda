@@ -369,6 +369,7 @@ def run_slice_gate(
                 required_g,
                 status,
                 margin=runway_margin,
+                printer=sliced_printer or packed_printer,
                 filament_nozzles={**packed_nozzles, **sliced_nozzles},
             )
             if runway_report["verdict"] == "BLOCKED":

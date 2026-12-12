@@ -451,8 +451,8 @@ def estimate_flush_volume(src_hex: str, dst_hex: str, nozzle_volume_mm3: float) 
         hs_dist = min(0.67 * dst_v + 0.33 * src_v, hs_dist)
     hs_flush = 230.0 * hs_dist
     volume = float(int(max(math.sqrt(hs_flush**2 + lumi_flush**2 + hs_flush * lumi_flush), 60.0)))
-    if dst_lumi * 255.0 < 75.0 / 255.0 and src_lumi * 255.0 > 180.0 / 255.0:
-        volume *= 1.3  # Bambu Studio 2.9 adds 30% when the target color is pure black
+    # FlushVolCalc.cpp v02.09.02.62 applies the 30% adjustment only with
+    # m_flush_dataset != 0. This offline RGB estimator has no dataset.
     return min(int(volume + nozzle_volume_mm3), MAX_AUTO_FLUSH_MM3)
 
 
