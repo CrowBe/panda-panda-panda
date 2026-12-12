@@ -11,6 +11,7 @@ These rules encode Bambu Studio P2S `.3mf` internals, CLI slicing quirks, and mu
   - `0.20mm Standard @BBL P2S` (general parts)
   - `0.24mm Standard @BBL P2S` (fast overnight multi-object plates and blocky voxel/relief builds)
   - `0.28mm Extra Draft @BBL P2S`
+- On an H2D (`--printer h2d`) the same two keys take `@BBL H2D` presets: `0.08mm Extra Fine` (HueForge), `0.12mm Fine`, `0.16mm Balanced Quality`, `0.16mm Standard`, `0.20mm Balanced Strength`, `0.20mm Standard`, `0.24mm Standard`. The packer also applies each H2D preset's own speeds and shell counts from `data/bambu_h2d_project_settings_template.json`. See `references/printers.md`.
 - Never invent custom preset names that do not exist in Bambu Studio's system directory; Bambu Studio silently falls back to `0.20mm Standard` and drops your settings.
 - `bambu_3mf_pack.py` bundles a sanitized P2S `project_settings.config` template at `data/bambu_p2s_project_settings_template.json` (deployed to `~/.panda-panda-panda/data/bambu_p2s_project_settings_template.json` on install, overridable via `--template-3mf` or `--template-json`).
 - For 0.08 mm 100%-dense HueForge/color-blended flat slabs, set `sparse_infill_density: "100%"` and `sparse_infill_pattern: "alignedrectilinear"` (never `rectilinear`, which Bambu Studio flags/warns on at 100% density).
@@ -27,6 +28,7 @@ These rules encode Bambu Studio P2S `.3mf` internals, CLI slicing quirks, and mu
   - Slot 2 (A2) -> `paint_color="8"`
   - Slot 3 (A3) -> `paint_color="0C"`
   - Slot 4 (A4) -> `paint_color="1C"`
+  - A second AMS continues the series: slot 5 (B1) -> `2C`, 6 -> `3C`, 7 -> `4C`, 8 -> `5C`. In `remap-paint --map`, write slot 8 as `s8` on every token (`s1:s8,s8:s1`) because a bare `8` is slot 2's code.
 - Never run sequential `.replace()` calls when swapping slots (for example replacing `4 -> 0C` and then `0C -> 8` corrupts both slots into `8`). Always use `bambu_3mf_pack.py remap-paint`, which applies a single-pass regex callback.
 
 ## 4. Flush multiplier floor for dark-to-light details
@@ -44,6 +46,7 @@ These rules encode Bambu Studio P2S `.3mf` internals, CLI slicing quirks, and mu
 ## 6. Build-plate layout, Prime Tower, and multi-set swap-sharing economics
 
 - P2S build volume is `256 x 256 x 256 mm` (keep parts inside `[5..251]` XY margin and maintain >= 6 mm clearance between objects).
+- H2D plate is `350 x 320 mm`, but the left nozzle only reaches X `0-325` (`320 mm` tall) and the right nozzle X `25-350` (`325 mm` tall). Parts printed by both nozzles must stay within X `25-325`; the default Prime Tower sits back-right at about `[222..288, 246..320]`. `audit` enforces all of this.
 - What the Prime Tower is and why to keep it: after each AMS filament swap, the printer purges the bulk of the old color out the rear poop chute, then prints a small pass on the Prime Tower to re-stabilize nozzle pressure and wipe stringing before touching the visible model wall. Keep Prime Tower enabled for multi-color cosmetic prints and reserve a clear corner (default back-right `[162..203, 203..252]` with brim and rib).
 - Layer-sharing economics for multi-object and multi-set builds (for example making 2+ plaques for siblings):
   - Combining multiple multi-color models of similar height onto one build plate shares filament swaps at every layer across all objects on the plate.

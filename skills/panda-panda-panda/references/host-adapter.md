@@ -35,7 +35,7 @@ Bambu Studio does not steal the user's screen or multiply Dock icons when operat
 4. Bambu Studio's custom toolbar/dialog controls often omit standard macOS AX tree buttons. Never hardcode monitor-specific pixel coordinates:
    - Capture the window screenshot with `cua-driver` (`get_window_state` with `include_screenshot: true`).
    - Inspect the PNG visually and measure button centers dynamically in that screenshot's exact coordinate frame before clicking `Slice plate`, `Print plate`, and `Send`.
-   - Confirm the target printer name and exact 1-to-1 AMS slot mapping in the Send dialog screenshot before clicking `Send`.
+   - Confirm the target printer name and exact 1-to-1 AMS slot mapping in the Send dialog screenshot before clicking `Send`. On an H2D also confirm each filament row shows the nozzle (left/right) the plate was packed for.
 5. **Background Device-tab AMS assignment for missed-RFID / non-Bambu spools:**
    - If `bambu_preflight.py status` reports `present: true` with `needs_manual_assignment: true` (or the Send dialog hides A3/A4 and maps a color onto another slot), widen the Bambu Studio window via `set_window_frame` (e.g. `1580 x 900`) so all 4 AMS slots (`A1-A4`) render cleanly without horizontal scrolling.
    - Open the `Device` tab, click the `?` / pencil Edit icon on the unassigned slot, select `System presets -> Bambu Lab -> Bambu PLA Basic` (or matching material), pick the matching color swatch, and click `Confirm`.
