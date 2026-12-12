@@ -835,8 +835,7 @@ def _resolve_filament_nozzles(
             return mapping, source
     if ams_status is not None:
         mapping = bambu_printers.filament_nozzles_from_status(ams_status, printer)
-        if mapping:
-            return mapping, "live AMS status"
+        return mapping, "live AMS status"
     return {}, ""
 
 
@@ -875,6 +874,10 @@ def pack_from_manifest(
     profile, proj = _resolve_pack_printer(printer, manifest, template_3mf, template_json)
     preset_overrides = proj.pop(bambu_printers.PRESET_OVERRIDES_KEY, None) or {}
     if ams_status is not None:
+        if "ams_slots" not in ams_status:
+            import bambu_preflight
+
+            ams_status = bambu_preflight.normalize_printer_status(dict(ams_status), printer=profile.key)
         status_printer = bambu_printers.printer_from_model((ams_status.get("printer") or {}).get("model"))
         if status_printer is not None and status_printer.key != profile.key:
             raise ValueError(
@@ -1080,7 +1083,7 @@ def pack_from_manifest(
     colors_synced: List[int] = []
     if profile.is_multi_nozzle:
         nozzle_map, nozzle_source = _resolve_filament_nozzles(profile, manifest, filament_nozzles, ams_status)
-        if nozzle_map:
+        if nozzle_map or ams_status is not None:
             missing = sorted(f for f in filaments_used if f not in nozzle_map)
             if missing:
                 raise ValueError(
@@ -1247,11 +1250,7 @@ def _load_ams_status(path: Optional[str]) -> Optional[Dict[str, Any]]:
     if not path:
         return None
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
-    if "ams_slots" in payload:
-        return payload
-    import bambu_preflight  # local import: preflight is only needed for raw status payloads
-
-    return bambu_preflight.normalize_printer_status(payload)
+    return payload
 
 
 def main(argv: Optional[List[str]] = None) -> int:

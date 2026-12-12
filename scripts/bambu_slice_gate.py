@@ -357,17 +357,19 @@ def run_slice_gate(
     if (check_runway or status_file) and result_json_path.is_file():
         try:
             required_g = bambu_preflight.extract_required_grams(result_json_path)
+            packed_printer, packed_nozzles = bambu_preflight.plate_nozzle_info(input_path)
+            sliced_printer, sliced_nozzles = bambu_preflight.plate_nozzle_info(exported_3mf)
             status = bambu_preflight.fetch_status(
+                printer=sliced_printer or packed_printer,
                 cli_override=bambu_cli,
                 host_override=host,
                 status_file=status_file,
             )
-            sliced_nozzles = bambu_preflight.extract_filament_nozzles(exported_3mf)
             runway_report = bambu_preflight.evaluate_runway(
                 required_g,
                 status,
                 margin=runway_margin,
-                filament_nozzles=sliced_nozzles or bambu_preflight.extract_filament_nozzles(input_path),
+                filament_nozzles={**packed_nozzles, **sliced_nozzles},
             )
             if runway_report["verdict"] == "BLOCKED":
                 blockers.extend(runway_report["blockers"])

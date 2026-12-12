@@ -554,7 +554,7 @@ def test_slice_gate_runway_uses_nozzles_from_the_packed_plate(tmp_path: Path) ->
         encoding="utf-8",
     )
     status_file = tmp_path / "status.json"
-    status_file.write_text(json.dumps(_h2d_raw_status()), encoding="utf-8")
+    status_file.write_text(json.dumps(_h2d_raw_status(model="")), encoding="utf-8")
 
     report = bambu_slice_gate.run_slice_gate(
         input_path=plate,
@@ -647,3 +647,22 @@ def test_cli_printer_flags_end_to_end(tmp_path: Path) -> None:
 
     inspected = _run("bambu_cad_preview.py", "inspect", "--input", str(plate), "--no-render", "--profile", "simple-block", "--receipt", str(tmp_path / "rc.json"))
     assert json.loads(inspected.stdout)["printer"] == "h2d"
+
+
+def test_pack_model_less_status_uses_plate_printer(tmp_path: Path) -> None:
+    status = tmp_path / "status.json"
+    status.write_text(json.dumps(_h2d_raw_status(model="")))
+    plate = tmp_path / "plate.3mf"
+    manifest = _manifest(tmp_path, [1, 5])
+    assert bambu_3mf_pack.main(["pack", "--manifest", str(manifest), "--output", str(plate),
+                                "--printer", "h2d", "--ams-status", str(status)]) == 0
+    assert _plate_meta(plate)["filament_maps"] == "2 2 2 2 1 1 1 1"
+    with pytest.raises(ValueError, match="No nozzle known"):
+        bambu_3mf_pack.pack_from_manifest(manifest, plate, printer="h2d", ams_status={"ams_slots": []})
+
+
+def test_runway_blocks_unknown_live_nozzle() -> None:
+    status = bambu_preflight.normalize_printer_status(_h2d_raw_status(model=""))
+    report = bambu_preflight.evaluate_runway({1: 1.0}, status, filament_nozzles={1: RIGHT})
+    assert report["verdict"] == "BLOCKED"
+    assert "no known nozzle" in report["blockers"][0]

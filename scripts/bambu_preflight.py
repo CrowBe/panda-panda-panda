@@ -351,13 +351,17 @@ def extract_required_grams(sliced_path: Path) -> Dict[int, float]:
 
 
 def extract_filament_nozzles(archive_path: Path) -> Dict[int, int]:
-    """Read {filament slot: extruder id} from a packed or sliced .3mf for a multi-nozzle printer.
+    return plate_nozzle_info(archive_path)[1]
 
-    Returns {} for single-nozzle printers, unknown printers, and anything that is not a .3mf.
+
+def plate_nozzle_info(archive_path: Path) -> Tuple[Optional[str], Dict[int, int]]:
+    """Read printer key and {filament slot: extruder id} from a packed or sliced .3mf for a multi-nozzle printer.
+
+    Returns an empty map for single-nozzle printers, unknown printers, and anything that is not a .3mf.
     A sliced archive reports the nozzles Bambu Studio actually used; a packed one only when pinned (Manual).
     """
     if archive_path.suffix.lower() != ".3mf" or not archive_path.is_file():
-        return {}
+        return None, {}
     with zipfile.ZipFile(archive_path, "r") as zf:
         names = set(zf.namelist())
         profile: Optional[bambu_printers.PrinterProfile] = None
@@ -386,14 +390,14 @@ def extract_filament_nozzles(archive_path: Path) -> Dict[int, int]:
                 raw_map = meta["filament_maps"]
                 break
     if profile is None or not profile.is_multi_nozzle or not raw_map:
-        return {}
+        return profile.key if profile else None, {}
     valid = {n.extruder for n in profile.nozzles}
     result: Dict[int, int] = {}
     for idx, item in enumerate(raw_map.split()):
         extruder = _safe_int(item, 0)
         if extruder in valid:
             result[idx + 1] = extruder
-    return result
+    return profile.key, result
 
 
 def evaluate_runway(
@@ -421,7 +425,12 @@ def evaluate_runway(
 
         sliced_extruder = (filament_nozzles or {}).get(slot)
         live_extruder = info.get("extruder")
-        if sliced_extruder is not None and live_extruder is not None and int(sliced_extruder) != int(live_extruder):
+        if sliced_extruder is not None and live_extruder is None:
+            msg = f"Cannot verify nozzle {sliced_extruder} for filament {slot}: slot {name} has no known nozzle."
+            blockers.append(msg)
+            checks.append({"slot": slot, "required_g": needed, "buffered_g": buffered, "status": "BLOCKED", "reason": msg})
+            continue
+        if sliced_extruder is not None and int(sliced_extruder) != int(live_extruder):
             msg = (
                 f"Filament {slot} was sliced for nozzle {sliced_extruder} but slot {name} feeds the "
                 f"{info.get('nozzle')} nozzle ({live_extruder}); repack with --ams-status (or fix --filament-nozzles) "
@@ -564,11 +573,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         if args.command == "runway":
             required = extract_required_grams(Path(args.sliced))
+            printer, nozzles = plate_nozzle_info(Path(args.sliced))
             status = fetch_status(
-                cli_override=args.bambu_cli, host_override=args.host, status_file=args.status_file, printer=args.printer
+                cli_override=args.bambu_cli, host_override=args.host, status_file=args.status_file, printer=args.printer or printer
             )
             result = evaluate_runway(
-                required, status, margin=args.margin, filament_nozzles=extract_filament_nozzles(Path(args.sliced))
+                required, status, margin=args.margin, filament_nozzles=nozzles
             )
             print(json.dumps(result, indent=2))
             return 0 if result["verdict"] in ("PROCEED", "UNKNOWN_RUNWAY") else 2
