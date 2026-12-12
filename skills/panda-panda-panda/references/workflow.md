@@ -11,7 +11,7 @@ python3 "$SCRIPTS_ROOT/bambu_preflight.py" doctor
 ```
 
 - `verdict == "OK"` means `bambu` CLI, Bambu Studio CLI, and `cua-driver` are all present.
-- All eight `bambu_*.py` core scripts (`preflight`, `3mf_pack`, `cad_preview`, `slice_gate`, `measurements`, `fit_test`, `viewer`, `guide`) run on pure Python 3.9+ stdlib with zero pip dependencies.
+- All core `bambu_*.py` scripts (`preflight`, `3mf_pack`, `cad_preview`, `slice_gate`, `measurements`, `fit_test`, `viewer`, `guide`, `hardware`, `printers`) run on pure Python 3.9+ stdlib with zero pip dependencies.
 
 ## 2. `status` — Live printer and AMS discovery
 
@@ -34,13 +34,14 @@ Slots are numbered across every AMS unit (`A1`-`A4` = 1-4, `B1`-`B4` = 5-8). On 
 ## 3. `concept` — Filament-honest design visualization
 
 1. Run `status` first so you have the exact live hex palette from `ams_slots`.
-2. Read `references/design-and-cad-rules.md`.
-3. Generate 2–3 visual options restricted strictly to the loaded AMS hex colors (plus Beer-Lambert `0.08 mm` HueForge optical simulations for flat relief plaques).
+2. Check the user's local hardware drawer (`python3 "$SCRIPTS_ROOT/bambu_hardware.py" suggest --topic "<theme>"`) so you can proactively propose interactive upgrades (magnets, NFC tags, 608 bearings, LED pucks, MX clickers, bobble springs, pull-back motors) using parts they already own.
+3. Read `references/design-and-cad-rules.md`.
+4. Generate 2–3 visual options restricted strictly to the loaded AMS hex colors (plus Beer-Lambert `0.08 mm` HueForge optical simulations for flat relief plaques).
 
 ## 4. `build` — HueForge oil painting or CAD/mesh authoring
 
 1. Read `references/design-and-cad-rules.md`.
-2. For functional/mating parts, record real caliper dimensions in `measurements.json` via `bambu_measurements.py record` (and check prior empirical clearances with `bambu_measurements.py suggest`). When a multi-hour housing has an untested fit, generate a fast 5-step labeled tolerance coupon first:
+2. For mating parts, use `bambu_hardware.py cad-spec --id <part_id>` for starting dimensions and local overrides. Check actual dimensions with calipers, especially when `measure_before_print` is true. Record them in `measurements.json` via `bambu_measurements.py record` and check prior clearances with `bambu_measurements.py suggest`. Test an unverified fit with a 5-step coupon before printing a large housing.
    ```bash
    python3 "$SCRIPTS_ROOT/bambu_fit_test.py" --kind bore --nominal-mm 6.0 --start-clearance 0.2 --output "$PPP_RUN_DIR/fit_coupon.stl"
    ```
@@ -149,3 +150,32 @@ Follow `references/troubleshooting.md` for AMS overloads (`0700-8006`/`8007`/`80
      --out-html "$PPP_RUN_DIR/guide.html"
    ```
 4. Display inline per `references/host-adapter.md`: call `html_preview({ path })` to verify layout and read `contentHeight`, then call `html_render({ path, title, height: contentHeight })` (or embed Markdown `![Guide](/abs/path/assembly_guide.gif)` on hosts without `html_render`).
+
+## 10. `hardware` - Local hardware drawer and build suggestions
+
+Keep the inventory at `${PPP_HOME:-$HOME/.panda-panda-panda}/hardware_inventory.json` out of git. A due date does not confirm delivery. Use `mark-arrived` only for parts the user has received. Use `--all-due` only when every due item arrived.
+
+For an open magnet pocket, skip the pause. For an embedded magnet, use `cad_lib.magnet_pocket(method="embed")` with the catalog's `embed_cover_mm`. Add the cutter's Z offset to its `pause_z_mm` for the packer's `--pause-z`. Check the resulting layer in the slice preview.
+
+```bash
+set -euo pipefail
+SCRIPTS_ROOT="${PPP_SCRIPTS_DIR:-${PPP_HOME:-$HOME/.panda-panda-panda}/scripts}"
+
+# Browse built-in maker hardware catalog and CAD pocket tolerances
+python3 "$SCRIPTS_ROOT/bambu_hardware.py" catalog
+
+# Check what is currently in your local drawer (and flag due deliveries)
+python3 "$SCRIPTS_ROOT/bambu_hardware.py" inventory
+
+# Add a newly ordered or on-hand part
+python3 "$SCRIPTS_ROOT/bambu_hardware.py" add --id magnets_6x3 --qty 10 --status ordered
+
+# Mark delivered parts as on_hand once they arrive
+python3 "$SCRIPTS_ROOT/bambu_hardware.py" mark-arrived --id magnets_6x3
+
+# Check the pocket dimensions and installation method
+python3 "$SCRIPTS_ROOT/bambu_hardware.py" cad-spec --id magnets_6x3
+
+# Suggest interactive builds matching a theme from parts already on hand
+python3 "$SCRIPTS_ROOT/bambu_hardware.py" suggest --topic "car"
+```

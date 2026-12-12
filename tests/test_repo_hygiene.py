@@ -20,6 +20,7 @@ SCRIPTS = [
     REPO_ROOT / "scripts" / "bambu_viewer.py",
     REPO_ROOT / "scripts" / "bambu_guide.py",
     REPO_ROOT / "scripts" / "bambu_printers.py",
+    REPO_ROOT / "scripts" / "bambu_hardware.py",
 ]
 
 
@@ -112,4 +113,19 @@ def test_readme_guide_gifs_valid_gif89a() -> None:
         assert p.is_file(), f"Missing asset: {p}"
         raw = p.read_bytes()
         assert raw[:6] == b"GIF89a", f"{name} is not a GIF89a animation"
+        assert len(raw) > 1024, f"{name} unexpectedly tiny"
+
+
+def test_readme_hardware_visuals_valid_jpeg() -> None:
+    for name in (
+        "1-magnets.jpg",
+        "2-nfc-tags.jpg",
+        "3-bearings-608.jpg",
+        "4-led-pucks.jpg",
+        "5-windup-springs.jpg",
+    ):
+        p = REPO_ROOT / "assets" / "hardware" / name
+        assert p.is_file(), f"Missing hardware asset: {p}"
+        raw = p.read_bytes()
+        assert raw[:3] == b"\xff\xd8\xff", f"{name} is not a JPEG image"
         assert len(raw) > 1024, f"{name} unexpectedly tiny"

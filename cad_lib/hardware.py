@@ -17,8 +17,8 @@ def magnet_pocket(
     """Build a magnet pocket cutter (round 'DxT' like '6x3' or bar 'LxWxT' like '10x5x2').
 
     Mouth sits on Z=0 extending into +Z:
-    - method='press': open pocket from Z=0 (+clearance_mm on diameter/sides, +0.1mm depth)
-    - method='embed': closed internal cavity starting at Z=embed_cover_mm (0.6mm = 3 layers),
+    - method='press': open pocket from Z=0 (+clearance_mm on diameter/sides, +0.15mm depth)
+    - method='embed': closed internal cavity starting at Z=embed_cover_mm (0.6mm = 3 layers at 0.2mm),
       returning recommended pause_z_mm in metadata so Bambu Studio pauses to drop the magnet in.
     """
     parts = [float(x) for x in spec.strip().lower().split("x")]
