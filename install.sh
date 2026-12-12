@@ -10,7 +10,7 @@ mkdir -p "$PPP_HOME/scripts" "$PPP_HOME/data" "$PPP_HOME/runs" "$PPP_HOME/cad_li
 cp "$REPO_ROOT/scripts/"*.py "$PPP_HOME/scripts/"
 chmod +x "$PPP_HOME/scripts/"*.py
 cp "$REPO_ROOT/cad_lib/"*.py "$PPP_HOME/cad_lib/"
-cp "$REPO_ROOT/data/bambu_p2s_project_settings_template.json" "$PPP_HOME/data/"
+cp "$REPO_ROOT/data/"bambu_*_project_settings_template.json "$PPP_HOME/data/"
 
 # Install agent skill for Claude Code
 CLAUDE_SKILLS_DIR="${HOME}/.claude/skills"

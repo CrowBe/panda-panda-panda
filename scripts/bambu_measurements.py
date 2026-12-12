@@ -13,6 +13,8 @@ from typing import Any, Dict, List, Optional
 
 DEFAULT_PPP_HOME = Path(os.environ.get("PPP_HOME") or (Path.home() / ".panda-panda-panda"))
 DEFAULT_HISTORY_PATH = DEFAULT_PPP_HOME / "data" / "tolerance_history.json"
+# Fit-test history is kept per printer; $PANDA_PRINTER (e.g. h2d) picks the default one.
+DEFAULT_PRINTER = (os.environ.get("PANDA_PRINTER") or "P2S").strip().upper() or "P2S"
 
 # ISO metric fastener dimensions in mm (ISO 273 clearance, ISO 4762 cap head, ISO 10642 flat head, ISO 4032 hex nut).
 ISO_FASTENERS: Dict[str, Dict[str, float]] = {
@@ -385,14 +387,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_cfm.add_argument("--file", required=True)
     p_cfm.add_argument("--name", required=True)
     p_cfm.add_argument("--chosen-mm", type=float, required=True)
-    p_cfm.add_argument("--printer", default="P2S")
+    p_cfm.add_argument("--printer", default=DEFAULT_PRINTER, help="Printer the fit test ran on (default $PANDA_PRINTER or P2S).")
     p_cfm.add_argument("--material", default="pla")
     p_cfm.add_argument("--nozzle", type=float, default=0.4)
     p_cfm.add_argument("--history", default=None, help="Override empirical tolerance_history.json path.")
 
     p_sug = sub.add_parser("suggest", help="Suggest a calibrated clearance from prior printed fit tests.")
     p_sug.add_argument("--start-mm", type=float, required=True)
-    p_sug.add_argument("--printer", default="P2S")
+    p_sug.add_argument("--printer", default=DEFAULT_PRINTER, help="Printer to look up fit history for (default $PANDA_PRINTER or P2S).")
     p_sug.add_argument("--material", default="pla")
     p_sug.add_argument("--nozzle", type=float, default=0.4)
     p_sug.add_argument("--history", default=None, help="Override empirical tolerance_history.json path.")

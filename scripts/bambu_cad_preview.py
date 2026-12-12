@@ -11,6 +11,7 @@ import json
 import math
 import random
 import struct
+import sys
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
@@ -18,6 +19,12 @@ from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+import bambu_printers  # noqa: E402
 
 
 DEFAULT_MIN_CHARACTER_HEIGHT_MM = 70.0
@@ -53,12 +60,16 @@ RULE_LABELS: Dict[str, str] = {
     "bed_clip": "below bed",
 }
 
-PAINT_CODE_TO_SLOT = {"4": 1, "8": 2, "0C": 3, "1C": 4}
+PAINT_CODE_TO_SLOT = {code: slot for slot, code in bambu_printers.SLOT_TO_PAINT_CODE.items()}
 DEFAULT_SLOT_RGB = {
     1: (230, 230, 230),
     2: (220, 60, 60),
     3: (45, 95, 220),
     4: (245, 200, 45),
+    5: (40, 165, 90),
+    6: (240, 130, 40),
+    7: (140, 70, 200),
+    8: (40, 40, 40),
 }
 PROD_NS = "{http://schemas.microsoft.com/3dmanufacturing/production/2015/06}"
 NPY_DTYPE_MAP = {
@@ -501,18 +512,55 @@ def _check_connected_solids(
     ]
 
 
+def printer_build_volumes(
+    printer: bambu_printers.PrinterProfile,
+) -> Tuple[Tuple[float, float, float], Optional[Tuple[float, float, float]]]:
+    """Return (largest volume one nozzle can print, volume every nozzle can reach or None if single-nozzle)."""
+    volumes = [(n.x_range[1] - n.x_range[0], printer.bed_mm[1], n.max_z) for n in printer.nozzles]
+    largest = max(volumes, key=lambda v: (v[0] * v[1] * v[2]))
+    if not printer.is_multi_nozzle:
+        return largest, None
+    shared = bambu_printers.reach(printer)
+    return largest, (shared["x_max"] - shared["x_min"], shared["y_max"] - shared["y_min"], shared["z_max"])
+
+
+def _fits_volume(size_mm: Sequence[float], volume_mm: Tuple[float, float, float]) -> bool:
+    sx, sy, sz = float(size_mm[0]), float(size_mm[1]), float(size_mm[2])
+    bx, by, bz = volume_mm
+    fits_xy = (sx <= bx + 1e-3 and sy <= by + 1e-3) or (sy <= bx + 1e-3 and sx <= by + 1e-3)
+    return fits_xy and sz <= bz + 1e-3
+
+
 def _check_build_volume(
     size_mm: Sequence[float],
     bed_mm: Tuple[float, float, float],
     object_name: str,
+    shared_mm: Optional[Tuple[float, float, float]] = None,
 ) -> List[Finding]:
-    """Check whether object extents fit inside the configured build volume (allowing 90-deg XY rotation)."""
+    """Check whether object extents fit inside the configured build volume (allowing 90-deg XY rotation).
+
+    On multi-nozzle printers `shared_mm` is the smaller volume all nozzles can reach; a part that only
+    fits `bed_mm` can still print, but from a single nozzle.
+    """
     sx, sy, sz = float(size_mm[0]), float(size_mm[1]), float(size_mm[2])
     bx, by, bz = bed_mm
-    fits_xy = (sx <= bx + 1e-3 and sy <= by + 1e-3) or (sy <= bx + 1e-3 and sx <= by + 1e-3)
-    fits_z = sz <= bz + 1e-3
-    if fits_xy and fits_z:
-        return []
+    if _fits_volume(size_mm, bed_mm):
+        if shared_mm is None or _fits_volume(size_mm, shared_mm):
+            return []
+        return [
+            Finding(
+                rule="build_volume",
+                severity="warn",
+                message=(
+                    f"Object {object_name} ({sx:.1f} x {sy:.1f} x {sz:.1f}mm) exceeds the "
+                    f"{shared_mm[0]:.0f} x {shared_mm[1]:.0f} x {shared_mm[2]:.0f}mm volume every nozzle can reach; "
+                    "it can only print from one nozzle, so all of its filaments must be loaded on that nozzle."
+                ),
+                plain=f"this part ({sx:.0f} x {sy:.0f} x {sz:.0f}mm) is too big to print with both nozzles",
+                value=max(sx, sy, sz),
+                object_name=object_name,
+            )
+        ]
     return [
         Finding(
             rule="build_volume",
@@ -1472,7 +1520,7 @@ def _load_scene(path: Path) -> Dict[str, Any]:
             for c in tri_colors:
                 slot = int(c) + 1
                 if slot not in DEFAULT_SLOT_RGB:
-                    raise ValueError(f"Invalid 0-based tri_colors index {c!r}; expected 0..3")
+                    raise ValueError(f"Invalid 0-based tri_colors index {c!r}; expected 0..{max(DEFAULT_SLOT_RGB) - 1}")
                 slots.append(slot)
         else:
             slots = [1] * len(faces)
@@ -2001,7 +2049,20 @@ def _parse_accept_args(items: Optional[Sequence[str]]) -> Dict[str, int]:
     return accepted
 
 
-def _parse_bed_arg(bed_str: str) -> Tuple[float, float, float]:
+def _printer_from_3mf(path: Path) -> Optional[bambu_printers.PrinterProfile]:
+    """Read the target printer out of a packed .3mf (None when it has no recognizable project settings)."""
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            if "Metadata/project_settings.config" not in zf.namelist():
+                return None
+            return bambu_printers.printer_from_project(json.loads(zf.read("Metadata/project_settings.config")))
+    except (zipfile.BadZipFile, ValueError, UnicodeDecodeError):
+        return None
+
+
+def _parse_bed_arg(bed_str: Optional[str]) -> Optional[Tuple[float, float, float]]:
+    if bed_str is None:
+        return None
     parts = [float(x.strip()) for x in bed_str.split(",")]
     if len(parts) != 3 or any(v <= 0 for v in parts):
         raise ValueError(f"Invalid --bed {bed_str!r}; expected 'X,Y,Z' positive mm values")
@@ -2021,14 +2082,25 @@ def inspect_cad(
     nozzle_mm: float = DEFAULT_NOZZLE_MM,
     min_wall_mm: Optional[float] = None,
     overhang_limit_deg: float = DEFAULT_OVERHANG_LIMIT_DEG,
-    bed_mm: Tuple[float, float, float] = DEFAULT_BED_MM,
+    bed_mm: Optional[Tuple[float, float, float]] = None,
     accepted: Optional[Mapping[str, int]] = None,
     strict_warnings: bool = False,
     views: str = "turnaround",
     cut: Optional[str] = None,
+    printer: Optional[str] = None,
 ) -> Dict[str, Any]:
     if not input_path.is_file():
         raise FileNotFoundError(f"Input CAD/3MF file not found: {input_path}")
+
+    # Build volume: an explicit bed wins; otherwise use the printer (flag, then the .3mf, then $PANDA_PRINTER, then P2S).
+    printer_profile = bambu_printers.get_printer(printer) if printer else None
+    if printer_profile is None and input_path.suffix.lower() == ".3mf":
+        printer_profile = _printer_from_3mf(input_path)
+    if printer_profile is None:
+        printer_profile = bambu_printers.resolve_printer()
+    shared_mm: Optional[Tuple[float, float, float]] = None
+    if bed_mm is None:
+        bed_mm, shared_mm = printer_build_volumes(printer_profile)
 
     resolved_min_wall = float(min_wall_mm) if min_wall_mm is not None else round(2.5 * float(nozzle_mm), 3)
     parsed_cut = _parse_cut_spec(cut)
@@ -2158,7 +2230,7 @@ def inspect_cad(
         multi_part = len(obj["parts"]) > 1
 
         raw_findings.extend(_check_connected_solids(merged_verts, merged_faces, obj_name, multi_part=multi_part))
-        raw_findings.extend(_check_build_volume(size, bed_mm, obj_name))
+        raw_findings.extend(_check_build_volume(size, bed_mm, obj_name, shared_mm=shared_mm))
         if not floating:
             raw_findings.extend(_check_floating_regions(merged_verts, merged_faces, omin[2], z_tolerance_mm, obj_name))
         raw_findings.extend(
@@ -2239,7 +2311,9 @@ def inspect_cad(
         "nozzle_mm": nozzle_mm,
         "min_wall_mm": resolved_min_wall,
         "overhang_limit_deg": overhang_limit_deg,
+        "printer": printer_profile.key,
         "bed_mm": list(bed_mm),
+        "all_nozzle_reach_mm": list(shared_mm) if shared_mm else None,
         "views": views,
         "cut": parsed_cut[2] if parsed_cut else None,
         "verdict": verdict,
@@ -2290,7 +2364,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ins.add_argument("--nozzle", type=float, default=DEFAULT_NOZZLE_MM, help="Nozzle diameter in mm; derives default min_wall = 2.5x nozzle (default 0.4).")
     p_ins.add_argument("--min-wall", type=float, default=None, help="Explicit minimum wall thickness in mm (overrides 2.5x nozzle).")
     p_ins.add_argument("--overhang-limit", type=float, default=DEFAULT_OVERHANG_LIMIT_DEG, help="Max unsupported overhang angle from vertical in degrees (default 45.0).")
-    p_ins.add_argument("--bed", default="256,256,256", help="Build volume X,Y,Z in mm (default 256,256,256).")
+    p_ins.add_argument("--printer", choices=sorted(bambu_printers.PRINTERS), default=None, help="Printer whose build volume applies (default: read from the .3mf, then $PANDA_PRINTER, then p2s).")
+    p_ins.add_argument("--bed", default=None, help="Explicit build volume X,Y,Z in mm (overrides --printer; P2S is 256,256,256).")
     p_ins.add_argument("--accept", action="append", default=[], help="Accept known findings baseline as RULE=COUNT (repeatable).")
     p_ins.add_argument("--strict-warnings", action="store_true", help="Treat printability warnings as blocking failures.")
     p_ins.add_argument("--views", choices=("turnaround", "operator", "full"), default="turnaround", help="Preview panel layout (turnaround=4 angles, operator=iso/back/top/underside, full=6-panel).")
@@ -2321,6 +2396,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 strict_warnings=args.strict_warnings,
                 views=args.views,
                 cut=args.cut,
+                printer=args.printer,
             )
             print(json.dumps(result, indent=2))
             return 0 if result["verdict"] == "PASS" else 2

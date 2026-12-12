@@ -14,7 +14,13 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+import bambu_printers  # noqa: E402
 
 
 DEFAULT_BAMBU_CLI_CANDIDATES = (
@@ -24,6 +30,12 @@ DEFAULT_BAMBU_CLI_CANDIDATES = (
 DEFAULT_BAMBU_STUDIO_BIN = Path("/Applications/BambuStudio.app/Contents/MacOS/BambuStudio")
 ACTIVE_TRAY_STATES = frozenset({11, 27})  # 11=idle loaded RFID/ready, 27=currently active in extruder
 DEFAULT_SPOOL_WEIGHT_G = 1000.0
+# AMS unit `info` bitfield (hex string): bits 0-3 = unit type, bits 8-11 = extruder the unit feeds (0xE = none).
+AMS_TYPE_NAMES = {1: "ams", 2: "ams_lite", 3: "ams_2_pro", 4: "ams_ht"}
+AMS_HT_TYPE = 4
+AMS_HT_FIRST_ID = 128  # single-slot AMS HT units are numbered from 128
+AMS_UNBOUND_EXTRUDER = 0xE
+AMS_HT_EXIST_BIT_BASE = 16
 DEFAULT_RUNWAY_MARGIN = 0.15
 
 
@@ -96,70 +108,148 @@ def _parse_hex_bitmask(raw: Any) -> Optional[int]:
         return None
 
 
-def normalize_printer_status(raw: Dict[str, Any]) -> Dict[str, Any]:
-    """Normalize raw `bambu printer status --json` payload into a stable slot-indexed schema."""
+def slot_label(slot: int) -> str:
+    """Bambu Studio style label for a 1-based global AMS slot: 1 -> A1, 5 -> B1."""
+    idx = max(int(slot), 1) - 1
+    return f"{chr(ord('A') + idx // 4)}{idx % 4 + 1}"
+
+
+def _decode_ams_unit(unit: Mapping[str, Any], position: int) -> Dict[str, Any]:
+    """Decode one AMS unit's id, type, and the extruder it feeds from the raw printer report."""
+    ams_id = _safe_int(unit.get("id"), position)
+    info = _parse_hex_bitmask(unit.get("info"))
+    type_code = (info & 0xF) if info is not None else 0
+    if type_code not in AMS_TYPE_NAMES:
+        type_code = AMS_HT_TYPE if ams_id >= AMS_HT_FIRST_ID else 0
+    device_extruder: Optional[int] = None
+    if info is not None:
+        bound = (info >> 8) & 0xF
+        device_extruder = None if bound == AMS_UNBOUND_EXTRUDER else bound
+    return {
+        "ams_id": ams_id,
+        "type": AMS_TYPE_NAMES.get(type_code, "ams"),
+        "is_ht": type_code == AMS_HT_TYPE,
+        "device_extruder": device_extruder,
+    }
+
+
+def normalize_printer_status(raw: Dict[str, Any], printer: Optional[str] = None) -> Dict[str, Any]:
+    """Normalize raw `bambu printer status --json` payload into a stable slot-indexed schema.
+
+    Slots are numbered across every AMS unit (unit A = 1-4, unit B = 5-8, ...; single-slot AMS HT units
+    follow the four-slot units). On multi-nozzle printers each slot also reports the nozzle its unit feeds.
+    """
     ams_outer = raw.get("ams") or {}
     ams_mid = ams_outer.get("ams") if isinstance(ams_outer, dict) else {}
     ams_units = ams_mid.get("ams") if isinstance(ams_mid, dict) else []
-    trays_raw: List[Dict[str, Any]] = []
-    if isinstance(ams_units, list) and ams_units and isinstance(ams_units[0], dict):
-        trays_raw = ams_units[0].get("tray") or []
+    if not isinstance(ams_units, list):
+        ams_units = []
+
+    printer_raw = raw.get("printer") or {}
+    profile = (
+        bambu_printers.get_printer(printer)
+        if printer
+        else bambu_printers.printer_from_model(printer_raw.get("model"))
+    )
+    if profile is None and os.environ.get(bambu_printers.PRINTER_ENV_VAR, "").strip():
+        profile = bambu_printers.resolve_printer()
 
     exist_mask = _parse_hex_bitmask(ams_mid.get("tray_exist_bits")) if isinstance(ams_mid, dict) else None
     bbl_mask = _parse_hex_bitmask(ams_mid.get("tray_is_bbl_bits")) if isinstance(ams_mid, dict) else None
     read_done_mask = _parse_hex_bitmask(ams_mid.get("tray_read_done_bits")) if isinstance(ams_mid, dict) else None
 
+    decoded = [(_decode_ams_unit(u, pos), u) for pos, u in enumerate(ams_units) if isinstance(u, dict)]
+    regular = sorted((d for d in decoded if not d[0]["is_ht"]), key=lambda d: d[0]["ams_id"])
+    ht_units = sorted((d for d in decoded if d[0]["is_ht"]), key=lambda d: d[0]["ams_id"])
+    ht_first_slot = 4 * (max((d[0]["ams_id"] for d in regular), default=-1) + 1) + 1
+
     slots: List[Dict[str, Any]] = []
-    for idx, tray in enumerate(trays_raw):
-        if not isinstance(tray, dict):
-            continue
-        tray_id = _safe_int(tray.get("id"), idx)
-        slot_num = tray_id + 1
-        state = _safe_int(tray.get("state"), 0)
-        tray_type = str(tray.get("tray_type") or "").strip()
-        remain_pct = _safe_int(tray.get("remain"), -1)
-        weight_g = _safe_float(tray.get("tray_weight"), DEFAULT_SPOOL_WEIGHT_G)
-        if weight_g <= 0:
-            weight_g = DEFAULT_SPOOL_WEIGHT_G
-        remain_unknown = remain_pct < 0
-        remain_grams: Optional[float] = (
-            None if remain_unknown else round(weight_g * float(remain_pct) / 100.0, 1)
+    units: List[Dict[str, Any]] = []
+    for unit_info, unit in regular + ht_units:
+        ams_id = unit_info["ams_id"]
+        is_ht = unit_info["is_ht"]
+        nozzle = (
+            bambu_printers.nozzle_for_device_id(profile, unit_info["device_extruder"])
+            if profile is not None and unit_info["device_extruder"] is not None
+            else None
         )
-        bit = 1 << tray_id if tray_id >= 0 else 0
-        present = bool(exist_mask & bit) if exist_mask is not None else (state in ACTIVE_TRAY_STATES or bool(tray_type))
-        rfid_verified = bool(bbl_mask & bit) if bbl_mask is not None else (not remain_unknown and bool(tray_type))
-        rfid_read_done = bool(read_done_mask & bit) if read_done_mask is not None else None
-        needs_manual_assignment = bool(present and (not tray_type or state not in ACTIVE_TRAY_STATES))
-        slots.append(
+        if nozzle is None and profile is not None and not profile.is_multi_nozzle:
+            nozzle = profile.nozzles[0]
+        ht_index = ams_id - AMS_HT_FIRST_ID if is_ht else 0
+        unit_label = f"HT-{chr(ord('A') + max(ht_index, 0))}" if is_ht else chr(ord("A") + max(ams_id, 0))
+        unit_slots: List[int] = []
+        for idx, tray in enumerate(unit.get("tray") or []):
+            if not isinstance(tray, dict):
+                continue
+            tray_id = _safe_int(tray.get("id"), idx)
+            if is_ht:
+                slot_num = ht_first_slot + ht_index + tray_id
+                bit_index = AMS_HT_EXIST_BIT_BASE + ht_index + tray_id
+                label = unit_label
+            else:
+                slot_num = ams_id * 4 + tray_id + 1
+                bit_index = ams_id * 4 + tray_id
+                label = f"{unit_label}{tray_id + 1}"
+            state = _safe_int(tray.get("state"), 0)
+            tray_type = str(tray.get("tray_type") or "").strip()
+            remain_pct = _safe_int(tray.get("remain"), -1)
+            weight_g = _safe_float(tray.get("tray_weight"), DEFAULT_SPOOL_WEIGHT_G)
+            if weight_g <= 0:
+                weight_g = DEFAULT_SPOOL_WEIGHT_G
+            remain_unknown = remain_pct < 0
+            remain_grams: Optional[float] = (
+                None if remain_unknown else round(weight_g * float(remain_pct) / 100.0, 1)
+            )
+            bit = 1 << bit_index if tray_id >= 0 else 0
+            present = bool(exist_mask & bit) if exist_mask is not None else (state in ACTIVE_TRAY_STATES or bool(tray_type))
+            rfid_verified = bool(bbl_mask & bit) if bbl_mask is not None else (not remain_unknown and bool(tray_type))
+            rfid_read_done = bool(read_done_mask & bit) if read_done_mask is not None else None
+            needs_manual_assignment = bool(present and (not tray_type or state not in ACTIVE_TRAY_STATES))
+            unit_slots.append(slot_num)
+            slots.append(
+                {
+                    "slot": slot_num,
+                    "label": label,
+                    "ams_id": ams_id,
+                    "tray_id": tray_id,
+                    "nozzle": nozzle.label if nozzle else None,
+                    "extruder": nozzle.extruder if nozzle else None,
+                    "hex": _normalize_hex_color(tray.get("tray_color")),
+                    "type": tray_type,
+                    "sub_brand": str(tray.get("tray_sub_brands") or "").strip(),
+                    "state": state,
+                    "present": present,
+                    "rfid_verified": rfid_verified,
+                    "rfid_read_done": rfid_read_done,
+                    "needs_manual_assignment": needs_manual_assignment,
+                    "remain_pct": remain_pct,
+                    "tray_weight_g": round(weight_g, 1),
+                    "remain_grams": remain_grams,
+                    "remain_unknown": remain_unknown,
+                }
+            )
+        units.append(
             {
-                "slot": slot_num,
-                "label": f"A{slot_num}",
-                "tray_id": tray_id,
-                "hex": _normalize_hex_color(tray.get("tray_color")),
-                "type": tray_type,
-                "sub_brand": str(tray.get("tray_sub_brands") or "").strip(),
-                "state": state,
-                "present": present,
-                "rfid_verified": rfid_verified,
-                "rfid_read_done": rfid_read_done,
-                "needs_manual_assignment": needs_manual_assignment,
-                "remain_pct": remain_pct,
-                "tray_weight_g": round(weight_g, 1),
-                "remain_grams": remain_grams,
-                "remain_unknown": remain_unknown,
+                "ams_id": ams_id,
+                "label": unit_label,
+                "type": unit_info["type"],
+                "slot_count": 1 if is_ht else 4,
+                "slots": unit_slots,
+                "nozzle": nozzle.label if nozzle else None,
+                "extruder": nozzle.extruder if nozzle else None,
             }
         )
 
     job = raw.get("job") or {}
     temps = raw.get("temperatures") or {}
-    printer = raw.get("printer") or {}
     return {
         "state": str(raw.get("state") or "UNKNOWN"),
         "print_error": _safe_int(raw.get("print_error"), 0),
         "printer": {
-            "name": str(printer.get("name") or ""),
-            "model": str(printer.get("model") or ""),
-            "host_configured": bool(printer.get("host")),
+            "name": str(printer_raw.get("name") or ""),
+            "model": str(printer_raw.get("model") or ""),
+            "profile": profile.key if profile else None,
+            "host_configured": bool(printer_raw.get("host")),
         },
         "job": {
             "name": str(job.get("name") or ""),
@@ -174,6 +264,7 @@ def normalize_printer_status(raw: Dict[str, Any]) -> Dict[str, Any]:
             "nozzle": _safe_float(temps.get("nozzle_temper"), 0.0),
             "nozzle_target": _safe_float(temps.get("nozzle_target_temper"), 0.0),
         },
+        "ams_units": units,
         "ams_slots": slots,
     }
 
@@ -183,13 +274,14 @@ def fetch_status(
     host_override: Optional[str] = None,
     status_file: Optional[str] = None,
     ssdp_retry_delay: float = 1.0,
+    printer: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Load live status from the bambu CLI (with SSDP retry and BAMBU_HOST fallback) or from a JSON fixture."""
     if status_file:
         payload = json.loads(Path(status_file).read_text(encoding="utf-8"))
         if "ams_slots" in payload:
             return payload
-        return normalize_printer_status(payload)
+        return normalize_printer_status(payload, printer=printer)
 
     cli_path = resolve_bambu_cli(cli_override)
     if cli_path is None:
@@ -211,7 +303,7 @@ def fetch_status(
         raise RuntimeError(f"bambu printer status failed: {detail}")
 
     raw = json.loads(out)
-    return normalize_printer_status(raw)
+    return normalize_printer_status(raw, printer=printer)
 
 
 def extract_required_grams(sliced_path: Path) -> Dict[int, float]:
@@ -258,12 +350,59 @@ def extract_required_grams(sliced_path: Path) -> Dict[int, float]:
     raise ValueError(f"Unsupported runway input {sliced_path.name}; expected result.json or sliced .gcode.3mf")
 
 
+def extract_filament_nozzles(archive_path: Path) -> Dict[int, int]:
+    """Read {filament slot: extruder id} from a packed or sliced .3mf for a multi-nozzle printer.
+
+    Returns {} for single-nozzle printers, unknown printers, and anything that is not a .3mf.
+    A sliced archive reports the nozzles Bambu Studio actually used; a packed one only when pinned (Manual).
+    """
+    if archive_path.suffix.lower() != ".3mf" or not archive_path.is_file():
+        return {}
+    with zipfile.ZipFile(archive_path, "r") as zf:
+        names = set(zf.namelist())
+        profile: Optional[bambu_printers.PrinterProfile] = None
+        if "Metadata/project_settings.config" in names:
+            try:
+                profile = bambu_printers.printer_from_project(json.loads(zf.read("Metadata/project_settings.config")))
+            except (ValueError, UnicodeDecodeError):
+                profile = None
+        raw_map = ""
+        for member, needs_manual in (("Metadata/slice_info.config", False), ("Metadata/model_settings.config", True)):
+            if member not in names:
+                continue
+            try:
+                root = ET.fromstring(zf.read(member))
+            except ET.ParseError:
+                continue
+            plate = root.find("plate")
+            if plate is None:
+                continue
+            meta = {m.attrib.get("key"): m.attrib.get("value", "") for m in plate.findall("metadata")}
+            if profile is None:
+                profile = bambu_printers.printer_from_model(meta.get("printer_model_id"))
+            if needs_manual and meta.get("filament_map_mode") != bambu_printers.FILAMENT_MAP_MODE_MANUAL:
+                continue
+            if meta.get("filament_maps"):
+                raw_map = meta["filament_maps"]
+                break
+    if profile is None or not profile.is_multi_nozzle or not raw_map:
+        return {}
+    valid = {n.extruder for n in profile.nozzles}
+    result: Dict[int, int] = {}
+    for idx, item in enumerate(raw_map.split()):
+        extruder = _safe_int(item, 0)
+        if extruder in valid:
+            result[idx + 1] = extruder
+    return result
+
+
 def evaluate_runway(
     required_grams: Dict[int, float],
     status: Dict[str, Any],
     margin: float = DEFAULT_RUNWAY_MARGIN,
+    filament_nozzles: Optional[Mapping[int, int]] = None,
 ) -> Dict[str, Any]:
-    """Compare required per-slot filament grams against live AMS slot status."""
+    """Compare required per-slot filament grams (and, on multi-nozzle printers, nozzles) against live AMS status."""
     slot_map = {int(s["slot"]): s for s in status.get("ams_slots") or []}
     checks: List[Dict[str, Any]] = []
     blockers: List[str] = []
@@ -273,8 +412,21 @@ def evaluate_runway(
         needed = round(float(required_grams[slot]), 2)
         buffered = round(needed * (1.0 + margin), 2)
         info = slot_map.get(slot)
+        name = str((info or {}).get("label") or slot_label(slot))
         if not info:
-            msg = f"Slot A{slot} required ({needed}g) is missing from live AMS."
+            msg = f"Slot {name} required ({needed}g) is missing from live AMS."
+            blockers.append(msg)
+            checks.append({"slot": slot, "required_g": needed, "buffered_g": buffered, "status": "BLOCKED", "reason": msg})
+            continue
+
+        sliced_extruder = (filament_nozzles or {}).get(slot)
+        live_extruder = info.get("extruder")
+        if sliced_extruder is not None and live_extruder is not None and int(sliced_extruder) != int(live_extruder):
+            msg = (
+                f"Filament {slot} was sliced for nozzle {sliced_extruder} but slot {name} feeds the "
+                f"{info.get('nozzle')} nozzle ({live_extruder}); repack with --ams-status (or fix --filament-nozzles) "
+                "so the slice matches where the spool is loaded."
+            )
             blockers.append(msg)
             checks.append({"slot": slot, "required_g": needed, "buffered_g": buffered, "status": "BLOCKED", "reason": msg})
             continue
@@ -282,7 +434,7 @@ def evaluate_runway(
         state = int(info.get("state", 0))
         if info.get("needs_manual_assignment"):
             msg = (
-                f"Slot A{slot} has a spool physically seated (state={state}) without RFID/material assignment; "
+                f"Slot {name} has a spool physically seated (state={state}) without RFID/material assignment; "
                 "assign filament type and color in Bambu Studio Device tab before sending so slots are not mis-mapped."
             )
             blockers.append(msg)
@@ -290,13 +442,13 @@ def evaluate_runway(
             continue
 
         if state not in ACTIVE_TRAY_STATES:
-            msg = f"Slot A{slot} state={state} is not loaded/ready (expected 11 or 27)."
+            msg = f"Slot {name} state={state} is not loaded/ready (expected 11 or 27)."
             blockers.append(msg)
             checks.append({"slot": slot, "required_g": needed, "buffered_g": buffered, "status": "BLOCKED", "reason": msg})
             continue
 
         if info.get("remain_unknown") or info.get("remain_grams") is None:
-            msg = f"Slot A{slot} reports remain=-1 (non-RFID or unmeasured spool); verify physically >= {buffered}g."
+            msg = f"Slot {name} reports remain=-1 (non-RFID or unmeasured spool); verify physically >= {buffered}g."
             warnings.append(msg)
             checks.append({"slot": slot, "required_g": needed, "buffered_g": buffered, "status": "UNKNOWN_RUNWAY", "reason": msg})
             continue
@@ -304,7 +456,7 @@ def evaluate_runway(
         avail = float(info["remain_grams"])
         if avail < buffered:
             deficit = round(buffered - avail, 1)
-            msg = f"Slot A{slot} short by {deficit}g (have {avail}g, need {buffered}g incl. {int(margin*100)}% buffer)."
+            msg = f"Slot {name} short by {deficit}g (have {avail}g, need {buffered}g incl. {int(margin*100)}% buffer)."
             blockers.append(msg)
             checks.append(
                 {
@@ -381,6 +533,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_status.add_argument("--bambu-cli", default=None, help="Explicit path to bambu CLI binary.")
     p_status.add_argument("--host", default=None, help="Optional LAN host override (passed via BAMBU_HOST).")
     p_status.add_argument("--status-file", default=None, help="Read printer status JSON from a local file instead of live CLI.")
+    p_status.add_argument("--printer", default=None, choices=sorted(bambu_printers.PRINTERS), help="Printer profile (default: detected from the printer's reported model).")
 
     p_doc = sub.add_parser("doctor", help="Check bambu CLI, Bambu Studio, cua-driver, and optional 3D Python libs.")
     p_doc.add_argument("--bambu-cli", default=None, help="Explicit path to bambu CLI binary.")
@@ -392,6 +545,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_run.add_argument("--host", default=None, help="Optional LAN host override.")
     p_run.add_argument("--status-file", default=None, help="Optional saved status JSON instead of querying live printer.")
     p_run.add_argument("--margin", type=float, default=DEFAULT_RUNWAY_MARGIN, help="Safety buffer fraction (default 0.15).")
+    p_run.add_argument("--printer", default=None, choices=sorted(bambu_printers.PRINTERS), help="Printer profile (default: detected from the printer's reported model).")
 
     args = parser.parse_args(argv)
 
@@ -402,14 +556,20 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0 if result["verdict"] == "OK" else 1
 
         if args.command == "status":
-            result = fetch_status(cli_override=args.bambu_cli, host_override=args.host, status_file=args.status_file)
+            result = fetch_status(
+                cli_override=args.bambu_cli, host_override=args.host, status_file=args.status_file, printer=args.printer
+            )
             print(json.dumps(result, indent=2))
             return 0
 
         if args.command == "runway":
             required = extract_required_grams(Path(args.sliced))
-            status = fetch_status(cli_override=args.bambu_cli, host_override=args.host, status_file=args.status_file)
-            result = evaluate_runway(required, status, margin=args.margin)
+            status = fetch_status(
+                cli_override=args.bambu_cli, host_override=args.host, status_file=args.status_file, printer=args.printer
+            )
+            result = evaluate_runway(
+                required, status, margin=args.margin, filament_nozzles=extract_filament_nozzles(Path(args.sliced))
+            )
             print(json.dumps(result, indent=2))
             return 0 if result["verdict"] in ("PROCEED", "UNKNOWN_RUNWAY") else 2
     except Exception as exc:

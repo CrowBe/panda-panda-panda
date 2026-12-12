@@ -362,7 +362,13 @@ def run_slice_gate(
                 host_override=host,
                 status_file=status_file,
             )
-            runway_report = bambu_preflight.evaluate_runway(required_g, status, margin=runway_margin)
+            sliced_nozzles = bambu_preflight.extract_filament_nozzles(exported_3mf)
+            runway_report = bambu_preflight.evaluate_runway(
+                required_g,
+                status,
+                margin=runway_margin,
+                filament_nozzles=sliced_nozzles or bambu_preflight.extract_filament_nozzles(input_path),
+            )
             if runway_report["verdict"] == "BLOCKED":
                 blockers.extend(runway_report["blockers"])
             elif runway_report["verdict"] == "UNKNOWN_RUNWAY":

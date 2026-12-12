@@ -18,7 +18,7 @@ Here is a real example we one-shotted using this skill: a 4-spool HueForge ("oil
   <img src="assets/boop-clicker-demo.gif" alt="One-shotted Miso Boop for Good Luck 3D-printed clicker plaque demo" width="360" />
 </p>
 
-Built on a Bambu Lab P2S + AMS 2 Pro (`0.4 mm` nozzle). All eight core scripts under `scripts/` run on Python 3.9+ stdlib with zero pip dependencies.
+Built on a Bambu Lab P2S + AMS 2 Pro (`0.4 mm` nozzle), with a printer profile for the dual-nozzle Bambu Lab H2D (see [Printer support](#printer-support)). All core scripts under `scripts/` run on Python 3.9+ stdlib with zero pip dependencies.
 
 ## How the pipeline works
 
@@ -88,7 +88,7 @@ Right after a print starts, `bambu_guide.py` inspects the sent `.3mf` for multi-
 
 | Dependency | Purpose | Where to get it |
 |---|---|---|
-| Bambu Lab Printer + AMS | Tested on Bambu Lab P2S + AMS 2 Pro (`0.4 mm` nozzle); adaptable to X1, P1, and A1 | [bambulab.com](https://bambulab.com) |
+| Bambu Lab Printer + AMS | Tested on Bambu Lab P2S + AMS 2 Pro (`0.4 mm` nozzle); H2D profile included (`--printer h2d`); adaptable to X1, P1, and A1 | [bambulab.com](https://bambulab.com) |
 | Bambu CLI (from Printing Press) | Local LAN MQTT/FTPS printer telemetry, live AMS slot colors and grams, and runway checks | [mvanhorn/printing-press-library](https://github.com/mvanhorn/printing-press-library) (`bambu` / `bambu-pp-cli`) |
 | Bambu Studio | Desktop slicer and headless CLI (`--slice 0 --export-3mf`) | [bambulab.com/en/download/studio](https://bambulab.com/en/download/studio) |
 | Python 3.9+ | Runs all core scripts (`scripts/bambu_*.py`) with zero pip dependencies | System Python or Homebrew |
@@ -116,7 +116,7 @@ cd panda-panda-panda
 ./install.sh
 ```
 
-`install.sh` copies the pure-stdlib scripts, `cad_lib/`, and P2S template into `~/.panda-panda-panda/` and installs the `panda-panda-panda` agent skill for Claude Code (`~/.claude/skills/panda-panda-panda`) and Codex (`~/.codex/skills/panda-panda-panda`, if present).
+`install.sh` copies the pure-stdlib scripts, `cad_lib/`, and the printer templates into `~/.panda-panda-panda/` and installs the `panda-panda-panda` agent skill for Claude Code (`~/.claude/skills/panda-panda-panda`) and Codex (`~/.codex/skills/panda-panda-panda`, if present).
 
 ### 2. Verify your environment
 
@@ -164,6 +164,44 @@ python3 scripts/bambu_slice_gate.py slice \
   --cad-receipt out/cad-preview-receipt.json \
   --check-runway
 ```
+
+## Printer support
+
+The scripts default to the P2S. Pick another printer with `--printer`, a `"printer"` key in the plate manifest, or `export PANDA_PRINTER=h2d`. `python3 scripts/bambu_printers.py` lists each profile's plate size, nozzle reach, and presets.
+
+| Printer | Key | Plate | Nozzles | Filament slots | Status |
+|---|---|---|---|---|---|
+| Bambu Lab P2S | `p2s` (default) | `256 x 256 x 256 mm` | 1 | 4 | Print-tested |
+| Bambu Lab H2D | `h2d` | `350 x 320 x 325 mm` | 2 | 8 (two AMS units) | Unit-tested; not yet verified on a physical H2D |
+
+### Bambu Lab H2D (dual nozzle)
+
+On the H2D every filament prints from the nozzle its AMS is plumbed to, and neither nozzle reaches the whole plate (left: X `0-325 mm`, `320 mm` tall; right: X `25-350 mm`, `325 mm` tall). The pipeline handles both:
+
+```bash
+export PANDA_PRINTER=h2d
+
+# 1. Read every AMS unit. Slots are numbered A1-A4 = 1-4, B1-B4 = 5-8, each with the nozzle it feeds.
+python3 scripts/bambu_preflight.py status > out/status.json
+
+# 2. Pack with the live AMS state so each filament is pinned to the nozzle its spool is on
+python3 scripts/bambu_3mf_pack.py pack \
+  --manifest plate_manifest.json \
+  --ams-status out/status.json \
+  --output out/plate.3mf
+
+# 3. Audit: H2D presets, per-nozzle reach, Prime Tower, spacing (the printer is read from the .3mf)
+python3 scripts/bambu_3mf_pack.py audit --input out/plate.3mf
+```
+
+- `bambu_preflight.py status` reads all AMS units (including single-slot AMS HT), decodes which nozzle each one feeds, and applies missed-RFID detection per unit.
+- `pack --ams-status` writes a `Manual` filament-to-nozzle map into the plate, sets each filament to the color of the spool actually loaded, and recomputes the per-nozzle flush volumes for those colors (same color-distance formula Bambu Studio uses). Without a printer on the network, pass `--filament-nozzles "1:right,5:left"` instead. With neither, Bambu Studio assigns nozzles itself and `audit` warns.
+- `audit` blocks objects outside the reach of the nozzles that print them; a plate that uses both nozzles must stay within X `25-325 mm`.
+- `bambu_cad_preview.py inspect` uses the H2D build volume and warns when a part only fits a single nozzle.
+- `bambu_slice_gate.py slice --check-runway` also blocks when a filament was sliced for a different nozzle than its AMS slot feeds.
+- H2D presets (`0.08mm Extra Fine @BBL H2D` for HueForge, `0.24mm Standard @BBL H2D` otherwise) are applied with their official speeds. Manifests that name a P2S preset are mapped to the H2D preset at the same layer height.
+
+The H2D project template (`data/bambu_h2d_project_settings_template.json`) is generated from Bambu Studio's official H2D machine, process, and filament presets by `tools/build_printer_template.py`.
 
 ## CAD inspection, fit testing, and local viewer
 
@@ -303,7 +341,8 @@ panda-panda-panda/
 ├── install.sh                                  # Installs scripts, cad_lib, template, and agent skill
 ├── requirements-cad.txt                        # Optional Python 3D CAD authoring deps
 ├── data/
-│   └── bambu_p2s_project_settings_template.json
+│   ├── bambu_p2s_project_settings_template.json
+│   └── bambu_h2d_project_settings_template.json
 ├── scripts/                                    # Pure Python 3.9+ stdlib (zero pip deps)
 │   ├── bambu_preflight.py                      # doctor, live AMS status + missed-RFID decoding, runway
 │   ├── bambu_3mf_pack.py                       # .3mf packager (auto-brim, modes, pause-z), paint remapper, auditor
@@ -312,7 +351,10 @@ panda-panda-panda/
 │   ├── bambu_measurements.py                   # measurement provenance ledger, ISO/fit/hardware tables, empirical history
 │   ├── bambu_fit_test.py                       # 5-step labeled bore/slot/peg tolerance coupon STL generator
 │   ├── bambu_viewer.py                         # offline localhost WebGL2 3D viewer (AMS colors, cut slider, finding pins)
-│   └── bambu_guide.py                          # post-print animated GIF & inline HTML assembly/disconnect guide generator
+│   ├── bambu_guide.py                          # post-print animated GIF & inline HTML assembly/disconnect guide generator
+│   └── bambu_printers.py                       # printer profiles (P2S, H2D): plate, nozzle reach, presets, templates
+├── tools/
+│   └── build_printer_template.py               # maintainer tool: regenerate a printer template from Bambu Studio presets
 ├── cad_lib/                                    # Optional composable manifold3d CAD primitives (requirements-cad.txt)
 │   ├── fasteners.py                            # sacrificial-bridge counterbores, hex nut pockets, roofed horizontal holes
 │   ├── hardware.py                             # press-fit/embedded magnets, wall keyholes, Cherry MX cutouts
@@ -325,6 +367,7 @@ panda-panda-panda/
 │       └── references/
 │           ├── design-and-cad-rules.md
 │           ├── host-adapter.md
+│           ├── printers.md
 │           ├── slicing-and-ams.md
 │           ├── troubleshooting.md
 │           └── workflow.md
@@ -334,6 +377,7 @@ panda-panda-panda/
 └── tests/
     ├── test_bambu_tools.py
     ├── test_cad_lib.py
+    ├── test_h2d_printer.py
     └── test_repo_hygiene.py
 ```
 
