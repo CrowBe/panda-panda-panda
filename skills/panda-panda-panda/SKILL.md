@@ -38,7 +38,7 @@ Match the user's request to a canonical verb and execute the corresponding secti
 | `slice` | Run post-pack CAD preview receipt + Bambu Studio CLI zero-warning slice + AMS runway gate | Local files only |
 | `print` | Verify bed camera clear, assign missed-RFID slots if needed, send silently via single-instance Bambu Studio, confirm `RUNNING`, then auto-show inline animated assembly/disconnect guide if needed | Yes |
 | `guide` | Generate looping HD studio GIFs (or offline 60fps WebGL2 3D fallback) for assembly or disconnecting supports/fins/brims/flexi joints and render inline in T3 HTML | Local files only |
-| `hardware` | Track your local maker hardware drawer (`~/.panda-panda-panda/hardware_inventory.json`), look up exact millimeter CAD pocket/clearance specs, and suggest interactive builds from parts on hand | Local files only |
+| `hardware` | Track parts in `~/.panda-panda-panda/hardware_inventory.json`, look up CAD dimensions and suggest builds from parts on hand | Local files only |
 | `troubleshoot` | Guided recovery (with inline animated disconnect GIFs when helpful) for AMS tangles/overloads, missed-RFID mapping, spool swaps, standing supports, or tight flexi joints | Guided physical / resume |
 | `doctor` | Check `bambu` CLI, Bambu Studio CLI, `cua-driver`, and optional 3D Python libs | No |
 

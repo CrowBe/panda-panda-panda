@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -72,12 +73,12 @@ def test_add_update_mark_arrived_and_remove_lifecycle(tmp_path: Path) -> None:
         "--arrives",
         "2026-12-12",
         "--asin",
-        "B0FMP58G7B",
+        "EXAMPLE001",
     )
     assert rc == 0
     assert added["action"] == "added"
     assert added["part"]["status"] == "ordered"
-    assert added["part"]["cad_spec"]["pocket_diameter_mm"] == 6.3
+    assert added["part"]["cad_spec"]["pocket_diameter_mm"] == 6.2
     assert added["part"]["pause_at_layer"] is True
 
     # Add another ordered part arriving later.
@@ -116,7 +117,7 @@ def test_add_update_mark_arrived_and_remove_lifecycle(tmp_path: Path) -> None:
     assert rc_upd == 0
     assert upd["action"] == "updated"
     assert upd["part"]["qty"] == 100
-    assert upd["part"]["asin"] == "B0FMP58G7B"
+    assert upd["part"]["asin"] == "EXAMPLE001"
     assert upd["part"]["cad_spec"]["pocket_diameter_mm"] == 6.35
     assert upd["part"]["cad_spec"]["height_mm"] == 3.0
 
@@ -214,6 +215,72 @@ def test_suggest_empty_drawer_and_topic_ranking(tmp_path: Path) -> None:
     assert "bearings_608_2rs" in ids
     pb = next(s for s in car_all["suggestions"] if s["id"] == "pullback_motor_technic")
     assert pb["ready_now"] is False
+
+    rc_plural, plural = run_cli("suggest", "--file", str(inv), "--topic", "cars", "--include-ordered")
+    assert rc_plural == 0
+    assert [s["id"] for s in plural["suggestions"]] == ids
+
+
+@pytest.mark.parametrize("diameter", [6, 8])
+def test_magnet_pocket_matches_measurements(tmp_path: Path, diameter: int) -> None:
+    key = f"magnet_{diameter}x3"
+    lookup = subprocess.check_output(
+        [sys.executable, str(SCRIPT.with_name("bambu_measurements.py")), "lookup", "--category", "hardware", "--key", key],
+        text=True,
+    )
+    measured = json.loads(lookup)["spec"]
+    rc, out = run_cli("cad-spec", "--file", str(tmp_path / "parts.json"), "--id", key)
+    assert rc == 0
+    spec = out["cad_spec"]
+    assert spec["pocket_diameter_mm"] == measured["press_dia_mm"]
+    assert spec["pocket_depth_mm"] == 3.15
+    assert spec["embed_cover_mm"] == measured["embed_cover_mm"] == 0.6
+    assert spec["min_wall_mm"] == measured["min_wall_mm"]
+    assert "pause_cover_layers" not in spec
+
+
+def test_overlapping_drawer_edits_keep_all_additions(tmp_path: Path) -> None:
+    inv = tmp_path / "drawer" / "hardware_inventory.json"
+    ids = [f"custom_{i}" for i in range(16)]
+
+    def add(part_id: str) -> None:
+        rc, out = run_cli("add", "--file", str(inv), "--id", part_id, "--name", part_id)
+        assert rc == 0 and out["action"] == "added"
+
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        list(workers.map(add, ids))
+    assert sorted(p["id"] for p in json.loads(inv.read_text())["parts"]) == sorted(ids)
+
+
+def test_alias_edits_preserve_overrides_and_arrival_history(tmp_path: Path) -> None:
+    inv = tmp_path / "parts.json"
+    file = ("--file", str(inv))
+    override = {"pocket_diameter_mm": 6.25}
+    assert run_cli("add", *file, "--id", "magnet_6x3", "--cad-spec", json.dumps(override))[0] == 0
+    rc, changed = run_cli("add", *file, "--id", "magnets_6x3", "--arrives", "2026-01-12")
+    assert rc == 0 and changed["action"] == "updated"
+    assert changed["part"]["status"] == "ordered"
+    assert changed["part"]["cad_spec"]["embed_cover_mm"] == 0.6
+    assert [p["cad_spec"] for p in json.loads(inv.read_text())["parts"]] == [override]
+
+    before = inv.read_bytes()
+    assert run_cli("mark-arrived", *file, "--id", "missing", "--all-due")[0] == 2
+    assert inv.read_bytes() == before
+    for day in ("2026-01-12", "2026-01-14"):
+        assert run_cli("mark-arrived", *file, "--id", "magnets_6x3", "--today", day)[0] == 0
+    assert json.loads(inv.read_text())["parts"][0]["arrived_on"] == "2026-01-12"
+    assert run_cli("remove", *file, "--id", "magnets_6x3")[1]["removed_id"] == "magnet_6x3"
+    assert json.loads(inv.read_text())["parts"] == []
+
+
+@pytest.mark.parametrize("entry", [None, {"id": "bad", "cad_spec": 1}, {"id": "bad", "status": "unknown"}])
+def test_malformed_parts_reject_writes(tmp_path: Path, entry: object) -> None:
+    inv = tmp_path / "parts.json"
+    original = json.dumps({"parts": [entry]})
+    inv.write_text(original)
+    rc, result = run_cli("add", "--file", str(inv), "--id", "608")
+    assert rc == 2 and result["verdict"] == "ERROR"
+    assert inv.read_text() == original
 
 
 def test_validation_errors_and_malformed_json(tmp_path: Path) -> None:

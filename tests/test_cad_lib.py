@@ -19,7 +19,22 @@ for p in (REPO_ROOT, REPO_ROOT / "scripts"):
 
 import bambu_3mf_pack  # noqa: E402
 import bambu_cad_preview  # noqa: E402
+import bambu_hardware  # noqa: E402
 import cad_lib  # noqa: E402
+
+
+@pytest.mark.parametrize("size", ["6x3", "8x3"])
+def test_drawer_matches_magnet_cutters(size: str) -> None:
+    spec = bambu_hardware.HARDWARE_CATALOG[f"magnets_{size}"]["cad_spec"]
+    for method in ("press", "embed"):
+        cutter, meta = cad_lib.magnet_pocket(size, method=method)
+        bounds = cutter.bounding_box()
+        assert bounds[3] - bounds[0] == pytest.approx(spec["pocket_diameter_mm"])
+        assert meta["cavity_height_mm"] == spec["pocket_depth_mm"]
+        assert meta["min_surrounding_wall_mm"] == spec["min_wall_mm"]
+        if method == "embed":
+            assert bounds[2] == pytest.approx(spec["embed_cover_mm"])
+            assert bounds[5] == pytest.approx(meta["pause_z_mm"])
 
 
 def test_counterbore_and_nut_pocket_avoid_hole_ceiling(tmp_path: Path) -> None:

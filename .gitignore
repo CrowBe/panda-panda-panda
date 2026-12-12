@@ -10,3 +10,6 @@ out/
 *.gcode
 *.npz
 .DS_Store
+hardware_inventory.json
+hardware_inventory.json.lock
+.hardware_inventory_*.tmp

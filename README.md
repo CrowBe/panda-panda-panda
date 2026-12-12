@@ -83,32 +83,36 @@ Right after a print starts, `bambu_guide.py` inspects the sent `.3mf` for multi-
   <img src="assets/disconnect-supports-guide.gif" alt="Looping animated studio guide showing how to fold away standing stabilizer fins and tree supports without damaging thin parts" width="680" />
 </p>
 
-### Hardware drawer and maker superpowers
+### Hardware drawer
 
-Just as `bambu_preflight.py` knows what filaments are loaded in your AMS, `bambu_hardware.py` tracks the cheap off-the-shelf hardware sitting in your local maker drawer (`~/.panda-panda-panda/hardware_inventory.json`, kept private on your machine) alongside a built-in catalog of proven millimeter CAD socket, bore, and `--pause-z` cavity specs. During ideation, the skill checks what you already own and proposes mechanical or smart upgrades without caliper guesswork.
+Ask for car ideas and the skill checks your drawer. With 608 bearings it can suggest a ramp racer. With a pull-back motor it can suggest a reusable chassis with swappable shells.
 
-| Hardware part | Raw part + CAD pocket -> Finished 3D print | CAD spec & builds |
+`bambu_hardware.py` saves your inventory locally in `~/.panda-panda-panda/hardware_inventory.json`. Suggestions use parts on hand. Add `--include-ordered` to plan around deliveries. An expected delivery date alone never marks a part as received.
+
+The catalog gives starting dimensions. Measure the parts you received and test the fit before a long print. Save measured overrides with `add --cad-spec`.
+
+| Part | Concept illustration | Design notes |
 |---|---|---|
-| 6x3 mm & 8x3 mm Neodymium Magnets | <img src="assets/hardware/1-magnets.jpg" alt="6x3 mm neodymium magnets beside CAD pockets and finished magnetic fridge slider" width="420" /> | `6.3 x 3.3 mm` pocket + optional 2-layer `--pause-z` cover. Fridge sliders, magnetic fidgets, swappable toy accessories. |
-| 25 mm NTAG215 NFC Coins | <img src="assets/hardware/2-nfc-tags.jpg" alt="25 mm NTAG215 NFC coin stickers beside mid-print base cavity and phone tap trigger" width="420" /> | `26.0 x 0.8 mm` `--pause-z` cavity sealed inside the base. Tap-to-play character bases (amiibo-compatible), Wi-Fi coasters, pet-feeding logs. |
-| 608-2RS Skateboard Bearings | <img src="assets/hardware/3-bearings-608.jpg" alt="608-2RS steel bearings beside 3D printed spinner housing and spinning finished print" width="420" /> | `22.15 mm` press-fit bore, `7.85 mm` axle pin. Silent custom fidget spinners, rotating trophy turntables, fast ramp racers. |
-| LED Lamp Kit 001 / USB RGB Pucks | <img src="assets/hardware/4-led-pucks.jpg" alt="USB LED puck kit beside hollow lightbox frame and glowing backlit dog nightlight" width="420" /> | `60.2 mm` drop-in socket + `6.5 mm` cord notch, `1.2-2.0 mm` diffuser face. Backlit stained-glass nightlights and glowing figure pedestals. |
-| Pull-Back Motors, Wind-Ups & Steel Bobble Springs | <img src="assets/hardware/5-windup-springs.jpg" alt="Clockwork motor and steel coil springs beside pull-back kart and bobblehead dog" width="420" /> | `48 x 24 x 28 mm` pull-back bay (+`0.35 mm` clearance) and `26.0 mm` spring sockets. Swappable pull-back car shells and real steel-spring bobbleheads. |
+| 6x3 and 8x3 mm disc magnets | <img src="assets/hardware/1-magnets.jpg" alt="Magnet pockets on the back of a fridge slider" width="420" /> | Use a 6.2 or 8.2 mm diameter pocket, 3.15 mm deep. For embedded magnets, leave a 0.60 mm cover and set `--pause-z` to the cavity's top in the model. Open pockets need no pause. |
+| 25 mm NTAG215 NFC stickers | <img src="assets/hardware/2-nfc-tags.jpg" alt="Phone scanning a tag inside a figure base" width="420" /> | A 26 mm pocket, 0.8 mm deep, fits the example sticker. Test the phone shortcut before sealing the tag inside the base. |
+| 608-2RS bearings | <img src="assets/hardware/3-bearings-608.jpg" alt="Bearings and a printed spinner" width="420" /> | Try a 22.15 mm bore and a 7.85 mm axle pin for a spinner or turntable. |
+| USB LED pucks | <img src="assets/hardware/4-led-pucks.jpg" alt="USB light and a backlit dog portrait" width="420" /> | The example nightlight uses a 60.2 mm socket and a 6.5 mm cord notch. Check the puck diameter and cable exit first. |
+| Motors and springs | <img src="assets/hardware/5-windup-springs.jpg" alt="Wind-up kart and a dog bobblehead" width="420" /> | Measure the motor housing and axle position before designing a car. For a bobblehead with a 25.4 mm spring base, try a 26 mm socket. |
 
 ```bash
-# List built-in maker hardware catalog and CAD tolerances
+# Browse parts and check your drawer
 python3 scripts/bambu_hardware.py catalog
+python3 scripts/bambu_hardware.py inventory
 
-# Track what is in your local drawer (~/.panda-panda-panda/hardware_inventory.json)
-python3 scripts/bambu_hardware.py add --id magnets_6x3 --qty 80 --status on_hand
-python3 scripts/bambu_hardware.py add --id pullback_motor_technic --qty 4 --arrives 2026-12-14
-python3 scripts/bambu_hardware.py mark-arrived --all-due
+# Record the bearings you have and a motor on order
+python3 scripts/bambu_hardware.py add --id 608 --qty 4
+python3 scripts/bambu_hardware.py add --id pullback_motor_technic --qty 1 --status ordered
+python3 scripts/bambu_hardware.py suggest --topic cars
 
-# Fetch exact merged millimeter pocket/bore/pause specs for CAD scripts
-python3 scripts/bambu_hardware.py cad-spec --id magnets_6x3
-
-# Suggest interactive builds matching a theme from parts already on hand
-python3 scripts/bambu_hardware.py suggest --topic "car"
+# After the motor arrives, check the dimensions and try the same search
+python3 scripts/bambu_hardware.py mark-arrived --id pullback_motor_technic
+python3 scripts/bambu_hardware.py cad-spec --id pullback_motor_technic
+python3 scripts/bambu_hardware.py suggest --topic cars
 ```
 
 ## Requirements

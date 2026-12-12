@@ -41,7 +41,7 @@ Slots are numbered across every AMS unit (`A1`-`A4` = 1-4, `B1`-`B4` = 5-8). On 
 ## 4. `build` — HueForge oil painting or CAD/mesh authoring
 
 1. Read `references/design-and-cad-rules.md`.
-2. For functional/mating parts, pull exact pocket/bore tolerances from `bambu_hardware.py cad-spec --id <part_id>` when using drawer hardware, and record real caliper dimensions in `measurements.json` via `bambu_measurements.py record` (checking prior empirical clearances with `bambu_measurements.py suggest`). When a multi-hour housing has an untested fit, generate a fast 5-step labeled tolerance coupon first:
+2. For mating parts, use `bambu_hardware.py cad-spec --id <part_id>` for starting dimensions and local overrides. Check actual dimensions with calipers, especially when `measure_before_print` is true. Record them in `measurements.json` via `bambu_measurements.py record` and check prior clearances with `bambu_measurements.py suggest`. Test an unverified fit with a 5-step coupon before printing a large housing.
    ```bash
    python3 "$SCRIPTS_ROOT/bambu_fit_test.py" --kind bore --nominal-mm 6.0 --start-clearance 0.2 --output "$PPP_RUN_DIR/fit_coupon.stl"
    ```
@@ -151,9 +151,11 @@ Follow `references/troubleshooting.md` for AMS overloads (`0700-8006`/`8007`/`80
    ```
 4. Display inline per `references/host-adapter.md`: call `html_preview({ path })` to verify layout and read `contentHeight`, then call `html_render({ path, title, height: contentHeight })` (or embed Markdown `![Guide](/abs/path/assembly_guide.gif)` on hosts without `html_render`).
 
-## 10. `hardware` — Local hardware drawer, CAD specs, and build suggestions
+## 10. `hardware` - Local hardware drawer and build suggestions
 
-Keep your personal hardware inventory strictly local at `${PPP_HOME:-$HOME/.panda-panda-panda}/hardware_inventory.json` (never commit personal inventory files to git).
+Keep the inventory at `${PPP_HOME:-$HOME/.panda-panda-panda}/hardware_inventory.json` out of git. A due date does not confirm delivery. Use `mark-arrived` only for parts the user has received. Use `--all-due` only when every due item arrived.
+
+For an open magnet pocket, skip the pause. For an embedded magnet, use `cad_lib.magnet_pocket(method="embed")` with the catalog's `embed_cover_mm`. Add the cutter's Z offset to its `pause_z_mm` for the packer's `--pause-z`. Check the resulting layer in the slice preview.
 
 ```bash
 set -euo pipefail
@@ -166,12 +168,12 @@ python3 "$SCRIPTS_ROOT/bambu_hardware.py" catalog
 python3 "$SCRIPTS_ROOT/bambu_hardware.py" inventory
 
 # Add a newly ordered or on-hand part
-python3 "$SCRIPTS_ROOT/bambu_hardware.py" add --id magnets_6x3 --qty 80 --arrives 2026-12-12
+python3 "$SCRIPTS_ROOT/bambu_hardware.py" add --id magnets_6x3 --qty 10 --status ordered
 
 # Mark delivered parts as on_hand once they arrive
-python3 "$SCRIPTS_ROOT/bambu_hardware.py" mark-arrived --all-due
+python3 "$SCRIPTS_ROOT/bambu_hardware.py" mark-arrived --id magnets_6x3
 
-# Fetch exact merged millimeter CAD specs (pocket, bore, pause-at-layer, glue policy)
+# Check the pocket dimensions and installation method
 python3 "$SCRIPTS_ROOT/bambu_hardware.py" cad-spec --id magnets_6x3
 
 # Suggest interactive builds matching a theme from parts already on hand

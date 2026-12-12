@@ -11,13 +11,33 @@ import os
 import re
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+if __package__:
+    from .bambu_measurements import HARDWARE_SPECS
+else:
+    from bambu_measurements import HARDWARE_SPECS
 
 
 VALID_STATUSES = ("on_hand", "ordered")
 
-# Built-in catalog of off-the-shelf hardware add-ons with proven FDM pocket/socket specs (mm).
+
+def _magnet_spec(key: str) -> Dict[str, float]:
+    """Use the same diameter and cover as lookup, and the depth of cad_lib.magnet_pocket."""
+    spec = HARDWARE_SPECS[key]
+    return {
+        "diameter_mm": spec["nominal_dia_mm"],
+        "height_mm": spec["thickness_mm"],
+        "pocket_diameter_mm": spec["press_dia_mm"],
+        "pocket_depth_mm": round(spec["thickness_mm"] + 0.15, 3),
+        "embed_cover_mm": spec["embed_cover_mm"],
+        "min_wall_mm": spec["min_wall_mm"],
+    }
+
+
+# Dimensions in mm. Check supplier-specific parts against the actual hardware.
 HARDWARE_CATALOG: Dict[str, Dict[str, Any]] = {
     "mx_switch_outemu_blue": {
         "id": "mx_switch_outemu_blue",
@@ -34,7 +54,7 @@ HARDWARE_CATALOG: Dict[str, Dict[str, Any]] = {
             "plate_thickness_mm": 1.5,
             "stem_cross_mm": [4.1, 1.35],
             "clearance_mm": 0.15,
-            "min_under_clearance_mm": 6.5,
+            "min_under_clearance_mm": HARDWARE_SPECS["cherry_mx"]["min_pin_depth_mm"],
         },
         "ideas": [
             "Boop wall clicker plaques",
@@ -51,18 +71,11 @@ HARDWARE_CATALOG: Dict[str, Dict[str, Any]] = {
         "install_method": "pause_embed_or_press_fit",
         "pause_at_layer": True,
         "glue_policy": "optional_gel_ca_for_open_pockets",
-        "tags": ["magnet", "fridge", "slider", "fidget", "plaque", "tracker", "swappable", "hat"],
-        "cad_spec": {
-            "diameter_mm": 6.0,
-            "height_mm": 3.0,
-            "pocket_diameter_mm": 6.3,
-            "pocket_depth_mm": 3.3,
-            "pause_cover_layers": 2,
-        },
+        "tags": ["magnet", "fridge", "slider", "plaque", "tracker", "label", "storage"],
+        "cad_spec": _magnet_spec("magnet_6x3"),
         "ideas": [
             "Fridge-mounted feeding tracker or chore slider",
-            "Magnetic clack fidget tiles",
-            "Swappable magnetic hats, tools, or accessories on figurines",
+            "Magnetic labels for storage bins",
         ],
     },
     "magnets_8x3": {
@@ -75,13 +88,7 @@ HARDWARE_CATALOG: Dict[str, Dict[str, Any]] = {
         "pause_at_layer": True,
         "glue_policy": "optional_gel_ca_for_open_pockets",
         "tags": ["magnet", "fridge", "heavy", "mount", "plaque", "holder"],
-        "cad_spec": {
-            "diameter_mm": 8.0,
-            "height_mm": 3.0,
-            "pocket_diameter_mm": 8.3,
-            "pocket_depth_mm": 3.3,
-            "pause_cover_layers": 2,
-        },
+        "cad_spec": _magnet_spec("magnet_8x3"),
         "ideas": [
             "Heavy-duty fridge plaques and tool holders",
             "Snap-together multi-piece display frames",
@@ -145,6 +152,7 @@ HARDWARE_CATALOG: Dict[str, Dict[str, Any]] = {
         "glue_policy": "dry_removable_service_bay",
         "tags": ["led", "light", "lamp", "nightlight", "lightbox", "lithophane", "glow", "aura", "pedestal"],
         "cad_spec": {
+            "measure_before_print": True,
             "puck_diameter_mm": 59.5,
             "puck_height_mm": 8.5,
             "socket_diameter_mm": 60.2,
@@ -210,6 +218,7 @@ HARDWARE_CATALOG: Dict[str, Dict[str, Any]] = {
         "glue_policy": "dry_removable_for_shell_swaps",
         "tags": ["car", "kart", "racer", "truck", "vehicle", "pullback", "motor", "boys", "toy", "sonic"],
         "cad_spec": {
+            "measure_before_print": True,
             "block_mm": [48.0, 24.0, 28.0],
             "stud_pitch_mm": 8.0,
             "axle_type": "technic_cross_4.8mm",
@@ -232,6 +241,7 @@ HARDWARE_CATALOG: Dict[str, Dict[str, Any]] = {
         "glue_policy": "dry_removable",
         "tags": ["wheel", "tire", "rubber", "car", "truck", "buggy", "monster", "kart", "vehicle"],
         "cad_spec": {
+            "measure_before_print": True,
             "tire_od_mm": 62.0,
             "tire_width_mm": 20.0,
             "rim_od_mm": 43.2,
@@ -302,15 +312,23 @@ def default_inventory_path() -> Path:
 
 
 def resolve_catalog_id(part_id: str) -> Optional[str]:
-    key = part_id.strip()
-    if key in HARDWARE_CATALOG:
-        return key
-    low = key.lower()
-    if low in HARDWARE_CATALOG:
-        return low
-    if low in CATALOG_ALIASES:
-        return CATALOG_ALIASES[low]
-    return None
+    key = part_id.strip().lower()
+    return key if key in HARDWARE_CATALOG else CATALOG_ALIASES.get(key)
+
+
+def _find_part(parts: List[Dict[str, Any]], query: str) -> Optional[Dict[str, Any]]:
+    """Prefer an exact drawer ID. Aliases must identify a single record."""
+    query = query.strip()
+    for part in parts:
+        if part["id"] == query:
+            return part
+    cat_id = resolve_catalog_id(query)
+    if not cat_id:
+        return None
+    matches = [part for part in parts if resolve_catalog_id(part["id"]) == cat_id]
+    if len(matches) > 1:
+        raise HardwareError(f"Multiple entries match {query!r}. Specify the exact inventory ID.")
+    return matches[0] if matches else None
 
 
 def _today_iso() -> str:
@@ -319,6 +337,8 @@ def _today_iso() -> str:
 
 def _validate_iso_date(value: str) -> str:
     try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value.strip()):
+            raise ValueError
         parsed = datetime.date.fromisoformat(value.strip())
     except ValueError as exc:
         raise HardwareError(f"Invalid ISO date {value!r}; expected YYYY-MM-DD.") from exc
@@ -337,16 +357,52 @@ def load_inventory(path: Path) -> Tuple[Dict[str, Any], bool]:
         raise HardwareError(f"Invalid JSON in hardware inventory {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise HardwareError(f"Hardware inventory {path} must be a JSON object.")
-    parts = data.get("parts")
-    if parts is None:
-        data["parts"] = []
-    elif not isinstance(parts, list):
+    parts = data.setdefault("parts", [])
+    if not isinstance(parts, list):
         raise HardwareError(f"Hardware inventory {path} 'parts' field must be a list.")
+    ids = set()
+    for entry in parts:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not entry["id"].strip():
+            raise HardwareError("Each inventory part needs a non-empty string ID.")
+        part_id = entry["id"].strip()
+        entry["id"] = part_id
+        if part_id in ids:
+            raise HardwareError(f"Duplicate inventory ID {part_id!r}.")
+        ids.add(part_id)
+        if entry.get("status") is not None and entry["status"] not in VALID_STATUSES:
+            raise HardwareError(f"Invalid status for {part_id!r}.")
+        if not isinstance(entry.get("cad_spec", {}), dict):
+            raise HardwareError(f"Invalid cad_spec for {part_id!r}. Expected an object.")
+        for field in ("name", "category"):
+            if field in entry and not isinstance(entry[field], str):
+                raise HardwareError(f"Invalid {field} for {part_id!r}. Expected text.")
+        for field in ("ideas", "tags"):
+            values = entry.get(field, [])
+            if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                raise HardwareError(f"Invalid {field} for {part_id!r}. Expected a list of strings.")
     return data, True
 
 
-def save_inventory(path: Path, data: Dict[str, Any]) -> None:
+@contextmanager
+def _inventory_lock(path: Path) -> Iterator[None]:
+    """Serialize the full read-modify-replace cycle across local CLI processes."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    # os.replace changes the inventory inode. Keep a stable sidecar, even after
+    # closing the handle (which releases the lock), so waiters share one lock.
+    with path.with_name(path.name + ".lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def save_inventory(path: Path, data: Dict[str, Any]) -> None:
     data["updated"] = _today_iso()
     payload = json.dumps(data, indent=2) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".hardware_inventory_", suffix=".tmp", dir=str(path.parent))
@@ -362,18 +418,12 @@ def save_inventory(path: Path, data: Dict[str, Any]) -> None:
 
 
 def _enrich_part(raw: Dict[str, Any], today: Optional[datetime.date] = None) -> Dict[str, Any]:
-    if not isinstance(raw, dict):
-        raise HardwareError("Each entry in hardware inventory 'parts' must be a JSON object.")
-    part_id = str(raw.get("id") or "").strip()
-    if not part_id:
-        raise HardwareError("Hardware inventory entry is missing a non-empty 'id'.")
-
+    part_id = raw["id"]
     today_date = today or datetime.date.today()
     cat_id = resolve_catalog_id(part_id)
     cat = HARDWARE_CATALOG.get(cat_id) if cat_id else None
 
     out = copy.deepcopy(raw)
-    out["id"] = part_id
     if cat:
         out.setdefault("catalog_id", cat_id)
         out.setdefault("name", cat["name"])
@@ -492,35 +542,31 @@ def cmd_add(args: argparse.Namespace) -> Dict[str, Any]:
     data, _ = load_inventory(inv_path)
     parts: List[Dict[str, Any]] = data["parts"]
 
-    existing_idx: Optional[int] = None
-    for idx, entry in enumerate(parts):
-        if isinstance(entry, dict) and str(entry.get("id", "")).strip() == part_id:
-            existing_idx = idx
-            break
-
-    if existing_idx is not None:
-        record = copy.deepcopy(parts[existing_idx])
+    record = _find_part(parts, part_id)
+    if record is not None:
         action = "updated"
     else:
-        if not cat and not args.name:
+        if not cat and not (args.name or "").strip():
             raise HardwareError(
                 f"Part {part_id!r} is not in the built-in catalog; pass --name to add a custom hardware item."
             )
         record = {"id": part_id}
-        if cat:
-            record["name"] = cat["name"]
-            record["cad_spec"] = copy.deepcopy(cat["cad_spec"])
-            record["ideas"] = list(cat["ideas"])
+        # Store only user overrides so future catalog corrections still apply.
+        parts.append(record)
         action = "added"
 
-    if args.name:
+    if args.name and args.name.strip():
         record["name"] = args.name.strip()
     if args.qty is not None:
         record["qty"] = args.qty
+    was_on_hand = _enrich_part(record)["status"] == "on_hand"
     if args.status:
         record["status"] = args.status
-    elif existing_idx is None:
+    elif action == "added" or arrives:
         record["status"] = "ordered" if arrives else "on_hand"
+    if was_on_hand and record.get("status") == "ordered":
+        record.pop("arrived_on", None)
+        record.pop("arrives", None)
     if arrives is not None:
         record["arrives"] = arrives
     if args.asin:
@@ -532,17 +578,12 @@ def cmd_add(args: argparse.Namespace) -> Dict[str, Any]:
         base_spec.update(cad_spec_override)
         record["cad_spec"] = base_spec
     if args.idea:
-        ideas = list(record.get("ideas") or [])
+        ideas = list(record.get("ideas") or (cat["ideas"] if cat else []))
         for idea in args.idea:
             cleaned = idea.strip()
             if cleaned and cleaned not in ideas:
                 ideas.append(cleaned)
         record["ideas"] = ideas
-
-    if existing_idx is not None:
-        parts[existing_idx] = record
-    else:
-        parts.append(record)
 
     save_inventory(inv_path, data)
     return {
@@ -554,8 +595,8 @@ def cmd_add(args: argparse.Namespace) -> Dict[str, Any]:
 
 
 def cmd_mark_arrived(args: argparse.Namespace) -> Dict[str, Any]:
-    if not args.id and not args.all_due:
-        raise HardwareError("Pass --id <part_id> or --all-due.")
+    if (args.id is not None) == args.all_due:
+        raise HardwareError("Pass either --id <part_id> or --all-due.")
 
     inv_path = Path(args.file) if args.file else default_inventory_path()
     data, exists = load_inventory(inv_path)
@@ -563,22 +604,19 @@ def cmd_mark_arrived(args: argparse.Namespace) -> Dict[str, Any]:
         raise HardwareError(f"Hardware inventory not found at {inv_path}.")
 
     today = datetime.date.fromisoformat(_validate_iso_date(args.today)) if args.today else datetime.date.today()
-    updated_ids: List[str] = []
+    if args.all_due:
+        targets = [p for p in data["parts"] if _enrich_part(p, today=today)["delivery_due"]]
+    else:
+        part = _find_part(data["parts"], args.id)
+        if part is None:
+            raise HardwareError(f"Part {args.id!r} not found in {inv_path}.")
+        targets = [part] if _enrich_part(part)["status"] == "ordered" else []
 
-    for entry in data["parts"]:
-        if not isinstance(entry, dict):
-            continue
-        eid = str(entry.get("id", "")).strip()
-        enriched = _enrich_part(entry, today=today)
-        match = (args.id and eid == args.id.strip()) or (args.all_due and enriched["delivery_due"])
-        if match:
-            entry["status"] = "on_hand"
-            entry["arrived_on"] = today.isoformat()
-            updated_ids.append(eid)
-
-    if args.id and not updated_ids:
-        raise HardwareError(f"Part {args.id!r} not found in {inv_path}.")
-
+    updated_ids = []
+    for entry in targets:
+        entry["status"] = "on_hand"
+        entry["arrived_on"] = today.isoformat()
+        updated_ids.append(entry["id"])
     if updated_ids:
         save_inventory(inv_path, data)
 
@@ -596,17 +634,15 @@ def cmd_remove(args: argparse.Namespace) -> Dict[str, Any]:
     if not exists:
         raise HardwareError(f"Hardware inventory not found at {inv_path}.")
 
-    target = args.id.strip()
-    before = len(data["parts"])
-    data["parts"] = [p for p in data["parts"] if not (isinstance(p, dict) and str(p.get("id", "")).strip() == target)]
-    if len(data["parts"]) == before:
-        raise HardwareError(f"Part {target!r} not found in {inv_path}.")
-
+    target = _find_part(data["parts"], args.id)
+    if target is None:
+        raise HardwareError(f"Part {args.id!r} not found in {inv_path}.")
+    data["parts"].remove(target)
     save_inventory(inv_path, data)
     return {
         "verdict": "OK",
         "inventory_path": str(inv_path),
-        "removed_id": target,
+        "removed_id": target["id"],
     }
 
 
@@ -619,18 +655,7 @@ def cmd_cad_spec(args: argparse.Namespace) -> Dict[str, Any]:
     data, _ = load_inventory(inv_path)
     cat_id = resolve_catalog_id(query)
 
-    # Prefer exact user inventory record, then alias-matched user record, then built-in catalog.
-    matched_raw: Optional[Dict[str, Any]] = None
-    for entry in data["parts"]:
-        if isinstance(entry, dict) and str(entry.get("id", "")).strip() == query:
-            matched_raw = entry
-            break
-    if matched_raw is None and cat_id:
-        for entry in data["parts"]:
-            if isinstance(entry, dict) and resolve_catalog_id(str(entry.get("id", ""))) == cat_id:
-                matched_raw = entry
-                break
-
+    matched_raw = _find_part(data["parts"], query)
     if matched_raw is not None:
         enriched = _enrich_part(matched_raw)
         return {
@@ -691,7 +716,7 @@ def cmd_suggest(args: argparse.Namespace) -> Dict[str, Any]:
         matched_tokens: List[str] = []
         if tokens:
             for tok in tokens:
-                if tok in hay_tokens:
+                if tok in hay_tokens or (len(tok) > 3 and tok.endswith("s") and tok[:-1] in hay_tokens):
                     score += 3
                     matched_tokens.append(tok)
                 elif len(tok) >= 3 and any(ht.startswith(tok) for ht in hay_tokens):
@@ -803,8 +828,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        result = args.func(args)
-    except HardwareError as exc:
+        if args.command in {"add", "mark-arrived", "remove"}:
+            path = Path(args.file) if args.file else default_inventory_path()
+            with _inventory_lock(path):
+                result = args.func(args)
+        else:
+            result = args.func(args)
+    except (HardwareError, OSError, UnicodeError) as exc:
         print(json.dumps({"verdict": "ERROR", "error": str(exc)}, indent=2))
         return 2
     print(json.dumps(result, indent=2))
