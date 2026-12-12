@@ -391,4 +391,6 @@ All core script tests run offline using pure Python stdlib fixtures (no printer 
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+The project code is [MIT licensed](LICENSE). The bundled printer templates include
+settings and machine G-code from Bambu Studio. See the [source notice](data/BambuStudio-NOTICE.md)
+and [upstream license](data/BambuStudio-LICENSE.txt).
