@@ -1,7 +1,7 @@
 ---
 name: panda-panda-panda
 description: "End-to-end Bambu Lab multi-color 3D printing orchestrator backed by deterministic preflight, HueForge oil-painting relief workflows, .3mf packaging, CAD preview receipts, CLI zero-warning slice gates, and stealth background sending. Dynamically discovers live printer and AMS spool state (including missed-RFID seated spools), enforces physical FDM quality gates, verifies zero-warning Bambu Studio CLI slicing with SHA-256 receipts and AMS runway checks, and provides physical recovery runbooks for AMS tangles and tight flexi joints."
-argument-hint: "<status|concept|build|pack|slice|print|guide|troubleshoot|doctor> [target] [--profile standard|detailed-character|simple-block] [--printer p2s|h2d] [--preset <preset>] [--host <lan-ip>] [--skip-cad-receipt]"
+argument-hint: "<status|concept|build|pack|slice|print|guide|hardware|troubleshoot|doctor> [target] [--profile standard|detailed-character|simple-block] [--printer p2s|h2d] [--preset <preset>] [--host <lan-ip>] [--skip-cad-receipt]"
 allowed-tools: "Bash(python3 *), Bash(open *), Read, Write, Edit"
 ---
 
@@ -38,13 +38,14 @@ Match the user's request to a canonical verb and execute the corresponding secti
 | `slice` | Run post-pack CAD preview receipt + Bambu Studio CLI zero-warning slice + AMS runway gate | Local files only |
 | `print` | Verify bed camera clear, assign missed-RFID slots if needed, send silently via single-instance Bambu Studio, confirm `RUNNING`, then auto-show inline animated assembly/disconnect guide if needed | Yes |
 | `guide` | Generate looping HD studio GIFs (or offline 60fps WebGL2 3D fallback) for assembly or disconnecting supports/fins/brims/flexi joints and render inline in T3 HTML | Local files only |
+| `hardware` | Track your local maker hardware drawer (`~/.panda-panda-panda/hardware_inventory.json`), look up exact millimeter CAD pocket/clearance specs, and suggest interactive builds from parts on hand | Local files only |
 | `troubleshoot` | Guided recovery (with inline animated disconnect GIFs when helpful) for AMS tangles/overloads, missed-RFID mapping, spool swaps, standing supports, or tight flexi joints | Guided physical / resume |
 | `doctor` | Check `bambu` CLI, Bambu Studio CLI, `cua-driver`, and optional 3D Python libs | No |
 
 ## References
 
 - `references/host-adapter.md` — Script/run-dir resolution, stealth background Bambu Studio interaction, wide-window Device-tab AMS assignment, and dynamic button measurement.
-- `references/workflow.md` — Step-by-step commands for all nine verbs wired 1-to-1 to `bambu_preflight.py`, `bambu_3mf_pack.py`, `bambu_cad_preview.py`, `bambu_slice_gate.py`, `bambu_measurements.py`, `bambu_fit_test.py`, `bambu_viewer.py`, and `bambu_guide.py`.
+- `references/workflow.md` — Step-by-step commands for all ten verbs wired 1-to-1 to `bambu_preflight.py`, `bambu_3mf_pack.py`, `bambu_cad_preview.py`, `bambu_slice_gate.py`, `bambu_measurements.py`, `bambu_fit_test.py`, `bambu_viewer.py`, `bambu_guide.py`, and `bambu_hardware.py`.
 - `references/design-and-cad-rules.md` — HueForge ("oil painting") default recipe, Z-staggered selective HueForge, sculptural quality gates, non-coplanar boolean hygiene, hardware cavities, and preview honesty.
 - `references/printers.md` — Printer profiles (`p2s`, `h2d`), H2D dual-nozzle rules: per-nozzle reach, global AMS slot numbers, and pinning filaments to nozzles with `--ams-status`.
 - `references/slicing-and-ams.md` — Official P2S presets, parent extruder XML metadata, single-pass `paint_color` remapping, flush floors, Arachne guard, multi-set swap-sharing math, and missed-RFID decoding.

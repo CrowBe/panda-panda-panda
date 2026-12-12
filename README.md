@@ -27,9 +27,10 @@ AI-generated 3D prints fail in predictable ways: tiny figurines smear into confe
 Panda Panda Panda turns those failures into automated checks before filament leaves the spool:
 
 ```text
-1. Live AMS & measurements   ->   2. Build (HueForge or CAD)
+1. Live AMS, drawer & dims   ->   2. Build (HueForge or CAD)
    bambu_preflight.py                examples/ & cad_lib/
-   bambu_measurements.py             bambu_fit_test.py
+   bambu_hardware.py                 bambu_fit_test.py
+   bambu_measurements.py
             |                                 |
             v                                 v
 4. Send & animated guide     <-   3. Pack, lint, view & slice
@@ -81,6 +82,34 @@ Right after a print starts, `bambu_guide.py` inspects the sent `.3mf` for multi-
 <p align="center">
   <img src="assets/disconnect-supports-guide.gif" alt="Looping animated studio guide showing how to fold away standing stabilizer fins and tree supports without damaging thin parts" width="680" />
 </p>
+
+### Hardware drawer and maker superpowers
+
+Just as `bambu_preflight.py` knows what filaments are loaded in your AMS, `bambu_hardware.py` tracks the cheap off-the-shelf hardware sitting in your local maker drawer (`~/.panda-panda-panda/hardware_inventory.json`, kept private on your machine) alongside a built-in catalog of proven millimeter CAD socket, bore, and `--pause-z` cavity specs. During ideation, the skill checks what you already own and proposes mechanical or smart upgrades without caliper guesswork.
+
+| Hardware part | Raw part + CAD pocket -> Finished 3D print | CAD spec & builds |
+|---|---|---|
+| 6x3 mm & 8x3 mm Neodymium Magnets | <img src="assets/hardware/1-magnets.jpg" alt="6x3 mm neodymium magnets beside CAD pockets and finished magnetic fridge slider" width="420" /> | `6.3 x 3.3 mm` pocket + optional 2-layer `--pause-z` cover. Fridge sliders, magnetic fidgets, swappable toy accessories. |
+| 25 mm NTAG215 NFC Coins | <img src="assets/hardware/2-nfc-tags.jpg" alt="25 mm NTAG215 NFC coin stickers beside mid-print base cavity and phone tap trigger" width="420" /> | `26.0 x 0.8 mm` `--pause-z` cavity sealed inside the base. Tap-to-play character bases (amiibo-compatible), Wi-Fi coasters, pet-feeding logs. |
+| 608-2RS Skateboard Bearings | <img src="assets/hardware/3-bearings-608.jpg" alt="608-2RS steel bearings beside 3D printed spinner housing and spinning finished print" width="420" /> | `22.15 mm` press-fit bore, `7.85 mm` axle pin. Silent custom fidget spinners, rotating trophy turntables, fast ramp racers. |
+| LED Lamp Kit 001 / USB RGB Pucks | <img src="assets/hardware/4-led-pucks.jpg" alt="USB LED puck kit beside hollow lightbox frame and glowing backlit dog nightlight" width="420" /> | `60.2 mm` drop-in socket + `6.5 mm` cord notch, `1.2-2.0 mm` diffuser face. Backlit stained-glass nightlights and glowing figure pedestals. |
+| Pull-Back Motors, Wind-Ups & Steel Bobble Springs | <img src="assets/hardware/5-windup-springs.jpg" alt="Clockwork motor and steel coil springs beside pull-back kart and bobblehead dog" width="420" /> | `48 x 24 x 28 mm` pull-back bay (+`0.35 mm` clearance) and `26.0 mm` spring sockets. Swappable pull-back car shells and real steel-spring bobbleheads. |
+
+```bash
+# List built-in maker hardware catalog and CAD tolerances
+python3 scripts/bambu_hardware.py catalog
+
+# Track what is in your local drawer (~/.panda-panda-panda/hardware_inventory.json)
+python3 scripts/bambu_hardware.py add --id magnets_6x3 --qty 80 --status on_hand
+python3 scripts/bambu_hardware.py add --id pullback_motor_technic --qty 4 --arrives 2026-12-14
+python3 scripts/bambu_hardware.py mark-arrived --all-due
+
+# Fetch exact merged millimeter pocket/bore/pause specs for CAD scripts
+python3 scripts/bambu_hardware.py cad-spec --id magnets_6x3
+
+# Suggest interactive builds matching a theme from parts already on hand
+python3 scripts/bambu_hardware.py suggest --topic "car"
+```
 
 ## Requirements
 
@@ -326,7 +355,7 @@ python3 scripts/bambu_guide.py render-webgl \
 
 ## Agent skill
 
-Running `./install.sh` installs the `panda-panda-panda` skill for Claude Code and Codex. It routes natural-language requests through nine verbs (`status`, `concept`, `build`, `pack`, `slice`, `print`, `guide`, `troubleshoot`, `doctor`), wires each step to the scripts in `scripts/`, displays animated assembly and disconnect guides automatically after prints with post-print steps, and includes physical recovery runbooks for AMS feeder overloads (`0700-8006`, `0700-8007`, `0700-8010`), 30-second AMS 2 Pro spool swaps, and tight print-in-place flexi joints.
+Running `./install.sh` installs the `panda-panda-panda` skill for Claude Code and Codex. It routes natural-language requests through ten verbs (`status`, `concept`, `build`, `pack`, `slice`, `print`, `guide`, `hardware`, `troubleshoot`, `doctor`), wires each step to the scripts in `scripts/`, checks your local hardware drawer during ideation and CAD authoring, displays animated assembly and disconnect guides automatically after prints with post-print steps, and includes physical recovery runbooks for AMS feeder overloads (`0700-8006`, `0700-8007`, `0700-8010`), 30-second AMS 2 Pro spool swaps, and tight print-in-place flexi joints.
 
 ## Repository layout
 
@@ -337,7 +366,8 @@ panda-panda-panda/
 ├── assets/
 │   ├── boop-clicker-demo.gif                   # One-shotted Miso Boop clicker plaque demo
 │   ├── bcst-assembly-guide.gif                 # Looping studio macro guide for BCST Swim Fast assembly
-│   └── disconnect-supports-guide.gif           # Looping studio macro guide for removing standing fins & tree supports
+│   ├── disconnect-supports-guide.gif           # Looping studio macro guide for removing standing fins & tree supports
+│   └── hardware/                               # Part-to-result visuals for hardware drawer add-ons (magnets, NFC, 608, LED, motors/springs)
 ├── install.sh                                  # Installs scripts, cad_lib, template, and agent skill
 ├── requirements-cad.txt                        # Optional Python 3D CAD authoring deps
 ├── data/
@@ -352,6 +382,7 @@ panda-panda-panda/
 │   ├── bambu_fit_test.py                       # 5-step labeled bore/slot/peg tolerance coupon STL generator
 │   ├── bambu_viewer.py                         # offline localhost WebGL2 3D viewer (AMS colors, cut slider, finding pins)
 │   ├── bambu_guide.py                          # post-print animated GIF & inline HTML assembly/disconnect guide generator
+│   ├── bambu_hardware.py                       # maker hardware catalog, local drawer inventory, CAD pocket specs, build suggester
 │   └── bambu_printers.py                       # printer profiles (P2S, H2D): plate, nozzle reach, presets, templates
 ├── tools/
 │   └── build_printer_template.py               # maintainer tool: regenerate a printer template from Bambu Studio presets
@@ -375,6 +406,7 @@ panda-panda-panda/
 │   ├── hueforge_oil_painting_starter.py
 │   └── mx_clicker_plaque_starter.py
 └── tests/
+    ├── test_bambu_hardware.py
     ├── test_bambu_tools.py
     ├── test_cad_lib.py
     ├── test_h2d_printer.py
