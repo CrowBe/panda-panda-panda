@@ -20,3 +20,18 @@ jobs:
         run: python3 -m pip install --upgrade pytest
       - name: Run unit & contract tests (zero pip deps required for scripts/)
         run: python3 -m pytest -v
+
+  test-media:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ffmpeg and Pillow for media encoder tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python3 -m pip install --upgrade pytest pillow
+      - name: Run stop-motion and media encoder tests
+        run: python3 -m pytest -v tests/test_bambu_tools.py -k "guide or stopmotion"

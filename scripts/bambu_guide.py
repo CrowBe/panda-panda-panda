@@ -2,10 +2,11 @@
 """Post-print animated assembly and disconnect guide generator (pure Python 3.9+ stdlib).
 
 Supports:
-  - inspect-steps : Inspect a .3mf (and optional manifest) for assembly, support, brim, pause-z, or fin steps.
-  - render-html   : Wrap looping GIF(s) and DO/AVOID callouts in a T3-native interactive HTML guide card.
-  - render-webgl  : Offline zero-dependency fallback rendering real .3mf meshes in a 60fps WebGL2 T3 HTML stage.
-  - animate-studio: Turn a dark-backdrop photorealistic studio render into a 24fps looping HD GIF via ffmpeg.
+  - inspect-steps   : Inspect a .3mf (and optional manifest) for assembly, support, brim, pause-z, or fin steps.
+  - build-stopmotion: Compile locked-camera real-life stop-motion photos into a 24fps H.264 MP4 (and optional GIF).
+  - render-html     : Wrap looping MP4 video(s) and/or GIF(s), chapters, and callouts in a T3-native HTML card.
+  - render-webgl    : Offline zero-dependency fallback rendering real .3mf meshes in a 60fps WebGL2 T3 HTML stage.
+  - animate-studio  : Turn a dark-backdrop photorealistic studio render into a 24fps looping HD GIF via ffmpeg.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import html as html_lib
 import importlib.util
 import json
 import math
+import os
 import re
 import shutil
 import struct
@@ -49,6 +51,38 @@ def _hex_to_rgb(hx: str, fallback: Tuple[int, int, int] = (140, 155, 180)) -> Tu
         except ValueError:
             pass
     return fallback
+
+
+HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+ALLOWED_TIP_TONES = {"cyan", "orange", "green", "warn", "primary"}
+
+
+def _safe_hex_color(raw: Any, fallback: str = "#41f0dc") -> str:
+    s = str(raw or "").strip()
+    return s if HEX_COLOR_RE.match(s) else fallback
+
+
+def _is_disabled_glue(raw: Any) -> bool:
+    return (
+        raw is False
+        or raw is None
+        or str(raw).strip().lower() in ("", "false", "none", "no")
+    )
+
+
+def _media_mime_for_path(path: Path, is_video: bool) -> str:
+    ext = path.suffix.lower()
+    if is_video:
+        if ext == ".webm":
+            return "video/webm"
+        return "video/mp4"
+    if ext == ".png":
+        return "image/png"
+    if ext in (".jpg", ".jpeg"):
+        return "image/jpeg"
+    if ext == ".webp":
+        return "image/webp"
+    return "image/gif"
 
 
 def _safe_json_for_script(obj: Any) -> str:
@@ -162,26 +196,31 @@ def inspect_steps(input_path: Path, manifest_path: Optional[Path] = None) -> Dic
     if has_multi_part:
         triggers.append("multi_part_assembly")
         custom_steps = manifest.get("assembly_steps") or []
-        glue_spec = str(manifest.get("glue") or "").strip()
+        has_manifest_glue_key = "glue" in manifest
+        raw_manifest_glue = manifest.get("glue")
+        manifest_glue_disabled = has_manifest_glue_key and _is_disabled_glue(raw_manifest_glue)
+        if manifest_glue_disabled:
+            glue_spec = ""
+        elif raw_manifest_glue is True:
+            glue_spec = "gel CA super glue"
+        else:
+            glue_spec = str(raw_manifest_glue or "").strip()
+
         if custom_steps:
             for cs in custom_steps:
                 if "glue" in cs:
                     raw_step_glue = cs.get("glue")
-                    if (
-                        raw_step_glue is False
-                        or raw_step_glue is None
-                        or str(raw_step_glue).strip().lower() in ("", "false", "none", "no")
-                    ):
+                    if _is_disabled_glue(raw_step_glue):
                         step_glue = ""
                     elif raw_step_glue is True:
                         step_glue = glue_spec or "gel CA super glue"
                     else:
                         step_glue = str(raw_step_glue).strip()
                 else:
-                    step_glue = glue_spec
+                    step_glue = "" if manifest_glue_disabled else glue_spec
                 do_text = str(cs.get("do") or "Align mating features and press parts together straight along the insertion axis.")
                 if step_glue and "glue" not in do_text.lower():
-                    do_text = f"Apply small dots of {step_glue} to mating flat surfaces first. {do_text}"
+                    do_text = f"Apply small 2 mm spaced dots of {step_glue} (~10 mm apart, centered on mating edges) first. {do_text}"
                 steps.append({
                     "kind": "assembly",
                     "title": str(cs.get("title") or "Assemble printed parts"),
@@ -191,18 +230,27 @@ def inspect_steps(input_path: Path, manifest_path: Optional[Path] = None) -> Dic
                 })
         else:
             joined = ", ".join(obj_names[:6])
-            glue_hint = (
-                f" Apply small dots of {glue_spec} on flat inlay pockets or trim strips (never on switch sockets or stems)."
-                if glue_spec
-                else " Use small dots of gel CA super glue for flat inlaid tiles or trim strips; snap mechanical switches and keycaps dry with zero glue."
-            )
-            steps.append({
-                "kind": "assembly",
-                "title": f"Assemble {len(objects)} printed parts",
-                "glue": glue_spec or "gel CA super glue (flat inlays/trim only)",
-                "do": f"Let the build plate cool below 30 C, remove parts ({joined}), align sockets/pegs straight, and press flush.{glue_hint}",
-                "avoid": "Keep super glue away from mechanical MX switches, cross stems, and moving flexi joints; do not pry flat tiles off a hot 55 C bed.",
-            })
+            if manifest_glue_disabled:
+                steps.append({
+                    "kind": "assembly",
+                    "title": f"Assemble {len(objects)} printed parts (dry fit)",
+                    "glue": None,
+                    "do": f"Let the build plate cool below 30 C, remove parts ({joined}), align sockets/pegs straight, and press flush dry with zero glue.",
+                    "avoid": "Do not apply glue to dry snap-fit parts, mechanical MX switches, cross stems, or moving flexi joints; do not pry flat tiles off a hot 55 C bed.",
+                })
+            else:
+                glue_hint = (
+                    f" Apply small 2 mm spaced dots of {glue_spec} (~10 mm apart, centered on flat mating walls/pockets; never a heavy flood line or on switch sockets/stems)."
+                    if glue_spec
+                    else " Use small 2 mm spaced dots of gel CA super glue (~10 mm apart, centered on flat inlaid tiles or trim strips; never a flood line); snap mechanical switches and keycaps dry with zero glue."
+                )
+                steps.append({
+                    "kind": "assembly",
+                    "title": f"Assemble {len(objects)} printed parts",
+                    "glue": glue_spec or "gel CA super glue (flat inlays/trim only)",
+                    "do": f"Let the build plate cool below 30 C, remove parts ({joined}), align sockets/pegs straight, and press flush.{glue_hint}",
+                    "avoid": "Keep super glue away from mechanical MX switches, cross stems, and moving flexi joints; avoid flood lines that squeeze out and cure foggy white on dark PLA.",
+                })
 
     if has_supports or has_fins:
         if has_supports:
@@ -275,9 +323,177 @@ def inspect_steps(input_path: Path, manifest_path: Optional[Path] = None) -> Dic
             f"separating amber removable material from the main print, 16:9 horizontal, no hands, no text, no arrows, no UI overlays."
         )
 
+    if has_multi_part:
+        recommended_mode: Optional[str] = "real_life_stopmotion_mp4"
+    elif pause_zs:
+        recommended_mode = "exploded_studio_gif"
+    elif has_supports or has_fins or has_brim or has_flexi or has_bridge:
+        recommended_mode = "disconnect_studio_gif"
+    else:
+        recommended_mode = None
+
+    assembly_steps_list = [s for s in steps if s.get("kind") == "assembly"]
+    has_glued_steps = any(bool(s.get("glue")) for s in assembly_steps_list)
+
+    stopmotion_plan: Optional[Dict[str, Any]] = None
+    if has_multi_part or pause_zs:
+        if has_glued_steps:
+            glue_tips = [
+                {
+                    "title": "Spaced 2 mm Dots (Not a Line)",
+                    "body": "Place tiny 2 mm gel CA pearls every ~10 mm down the center of narrow mating walls so joints bond tight with zero squeeze-out.",
+                    "tone": "cyan",
+                },
+                {
+                    "title": "3 Micro-Dots on Visible Seams",
+                    "body": "On visible peak or outer trim seams, use only 2 to 3 pinhead micro-dots so excess gel never smears or blooms foggy white on dark PLA.",
+                    "tone": "orange",
+                },
+                {
+                    "title": "Zero Glue on Moving / Snap Parts",
+                    "body": "Keep super glue strictly away from articulated flexi joints, mechanical MX switches, and snap stems; flex print-in-place joints gently once cool.",
+                    "tone": "green",
+                },
+            ]
+            glue_rules: Dict[str, Any] = {
+                "has_glued_steps": True,
+                "dot_diameter_mm": 2.0,
+                "dot_spacing_mm": 10.0,
+                "visible_seam_micro_dots": 3,
+                "technique": "Use spaced 2 mm centered gel CA dots every ~10 mm instead of a heavy flood line to prevent white CA blooming on dark PLA, squeeze-out, and slow cure.",
+                "tips": glue_tips,
+            }
+        else:
+            glue_tips = [
+                {
+                    "title": "Dry Fit - Zero Glue Required",
+                    "body": "Cool parts below 30 C before removing from the PEI sheet, then align sockets, pegs, and tabs straight along the mating axis.",
+                    "tone": "cyan",
+                },
+                {
+                    "title": "Gravity-Clamped Tabletop Seating",
+                    "body": "Rest base pieces flat on a workbench or prop angled surfaces level against a book so each mating part seats evenly without twisting.",
+                    "tone": "orange",
+                },
+                {
+                    "title": "Test Moving & Snap Features",
+                    "body": "Confirm switches click cleanly and flexi links swing freely before final display; trim any tiny elephant-foot lip with a deburring tool.",
+                    "tone": "green",
+                },
+            ]
+            glue_rules = {
+                "has_glued_steps": False,
+                "dot_diameter_mm": 0.0,
+                "dot_spacing_mm": 0.0,
+                "visible_seam_micro_dots": 0,
+                "technique": "All assembly steps are dry-fit; keep adhesives away from mating sockets, switches, and moving joints.",
+                "tips": glue_tips,
+            }
+
+        pause_steps_list = [s for s in steps if s.get("kind") == "pause_insert"]
+        prep_steps_list = [
+            s for s in steps
+            if s.get("kind") in ("disconnect_supports", "disconnect_brim", "punch_bridge")
+        ]
+        flexi_steps_list = [s for s in steps if s.get("kind") == "disconnect_flexi"]
+
+        shot_template: List[Dict[str, Any]] = []
+        for p_idx, p_step in enumerate(pause_steps_list, start=1):
+            p_title = str(p_step.get("title") or f"Mid-print pause {p_idx}")
+            p_do = str(p_step.get("do") or "Drop hardware flush into the open pocket before resuming.")
+            shot_template.append({
+                "id": f"pause_insert_{p_idx}",
+                "kind": "pause_insert",
+                "step_kind": "pause_insert",
+                "frames": 3,
+                "description": f"Mid-print build-plate locked-camera sequence (open pocket -> dropping hardware flush -> confirming below top layer before Resume) for: {p_title}. {p_do}",
+            })
+
+        shot_template.append({
+            "id": "parts_flatlay",
+            "kind": "flatlay",
+            "frames": 1,
+            "description": f"Overhead 3/4 real-life studio photo on a clean light-oak workbench showing all printed matte PLA pieces ({parts_desc}) in {palette_desc}" + (" beside a capped Loctite Ultra Gel bottle." if has_glued_steps else "."),
+        })
+
+        for r_idx, r_step in enumerate(prep_steps_list, start=1):
+            r_kind = str(r_step.get("kind") or "disconnect")
+            r_title = str(r_step.get("title") or f"Post-print cleanup {r_idx}")
+            r_do = str(r_step.get("do") or "Peel or fold removable material cleanly away from the part.")
+            shot_template.append({
+                "id": f"prep_{r_kind}_{r_idx}",
+                "kind": "prep_disconnect",
+                "step_kind": r_kind,
+                "frames": 3,
+                "description": f"Locked-camera pre-assembly cleanup sequence (gripping body steady -> folding/peeling removable material outward -> clean mating edge) for: {r_title}. {r_do}",
+            })
+
+        for s_idx, a_step in enumerate(assembly_steps_list, start=1):
+            step_title = str(a_step.get("title") or f"Step {s_idx}")
+            if a_step.get("glue"):
+                shot_template.append({
+                    "id": f"step_{s_idx}_glue_sweep",
+                    "kind": "glue_sweep",
+                    "step_kind": "assembly",
+                    "frames": 5,
+                    "description": f"Locked-camera 4 to 6 frame sweep showing a real hand applying tiny 2 mm spaced gel dots (~10 mm apart, centered) for: {step_title}.",
+                })
+            shot_template.append({
+                "id": f"step_{s_idx}_piece_drop",
+                "kind": "piece_drop",
+                "step_kind": "assembly",
+                "frames": 5,
+                "description": f"Locked-camera 4 to 5 frame gravity-clamped drop (high entry -> mid -> 8 mm -> 3 mm kiss -> seated flush press-and-hold 20s) for: {step_title}.",
+            })
+            if s_idx < len(assembly_steps_list):
+                shot_template.append({
+                    "id": f"transition_{s_idx}_to_{s_idx + 1}",
+                    "kind": "hand_transition",
+                    "frames": 1,
+                    "description": f"Real hands re-orienting or propping the assembly on the workbench between Step {s_idx} and Step {s_idx + 1}.",
+                })
+
+        for f_idx, f_step in enumerate(flexi_steps_list, start=1):
+            f_title = str(f_step.get("title") or f"Loosen flexi joints {f_idx}")
+            f_do = str(f_step.get("do") or "Crack each articulated link gently along the hinge axis once cool.")
+            shot_template.append({
+                "id": f"flexi_loosen_{f_idx}",
+                "kind": "flexi_loosen",
+                "step_kind": "disconnect_flexi",
+                "frames": 3,
+                "description": f"Locked-camera fingertip wiggle sequence (dry, zero glue) for: {f_title}. {f_do}",
+            })
+
+        shot_template.append({
+            "id": "finished_hero",
+            "kind": "finished_hero",
+            "frames": 4 if has_flexi else 2,
+            "description": "Finished assembled playset standing upright on the oak workbench" + (" with 3 to 4 locked-camera frames of a fingertip gently wiggling print-in-place flexi joints." if has_flexi else " after setting upright."),
+        })
+
+        stopmotion_plan = {
+            "recommended_mode": recommended_mode,
+            "target_fps": 24,
+            "motion_photo_fps": "4-6 real locked-camera photos per second during sweeps and drops",
+            "companion_disconnect_tab": bool(prep_steps_list or flexi_steps_list),
+            "orientation_guidance": [
+                "Lay hollow shells flat on a solid back or side wall so open mating edges face straight up and gravity clamps the piece down.",
+                "If a base rim overhangs the back wall, hang that lip off the edge of a cutting mat or book so the shell sits level.",
+                "For angled slopes (such as 43 to 45 deg roofs), prop the house against a hardcover book so the target slope sits horizontal and panels drop straight down with zero sliding.",
+            ],
+            "glue_rules": glue_rules,
+            "shot_template": shot_template,
+            "generation_guidance": {
+                "pipeline": "CAD angle references -> locked-camera real-life studio photo waves -> bambu_guide.py build-stopmotion -> bambu_guide.py render-html --embed-base64",
+                "batch_size": "4-6 parallel image edits per wave to avoid server 503 capacity spikes",
+                "no_paid_video_apis": True,
+            },
+        }
+
     return {
         "input": str(in_path),
         "needs_guide": bool(triggers),
+        "recommended_mode": recommended_mode,
         "triggers": triggers,
         "object_count": len(objects),
         "objects": obj_names,
@@ -286,7 +502,67 @@ def inspect_steps(input_path: Path, manifest_path: Optional[Path] = None) -> Dic
         "brim_type": brim_type,
         "steps": steps,
         "studio_prompts": studio_prompts,
+        "stopmotion_plan": stopmotion_plan,
     }
+
+
+def _normalize_guide_tabs(spec: Dict[str, Any]) -> List[Dict[str, Any]]:
+    raw_tabs = spec.get("tabs")
+    if raw_tabs:
+        if not isinstance(raw_tabs, list):
+            raise ValueError("Guide spec 'tabs' must be a list")
+        return list(raw_tabs)
+    if spec.get("video"):
+        return [{
+            "label": str(spec.get("label") or spec.get("title") or "Assembly Video").strip(),
+            "video": spec.get("video"),
+            "chapters": spec.get("chapters") or [],
+            "tips": spec.get("tips") or [],
+            "do": spec.get("do") or "",
+            "avoid": spec.get("avoid") or "",
+            "alt": spec.get("alt") or spec.get("title") or "Assembly Video",
+            "tone": spec.get("tone") or "primary",
+        }]
+    raise ValueError("Guide spec must include at least one entry in 'tabs' or a top-level 'video' path")
+
+
+def _normalize_chapters(raw_chapters: Any) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    if not isinstance(raw_chapters, list):
+        return out
+    for idx, ch in enumerate(raw_chapters):
+        if not isinstance(ch, dict):
+            continue
+        try:
+            t_val = max(0.0, float(ch.get("time", 0.0)))
+        except (TypeError, ValueError):
+            t_val = 0.0
+        out.append({
+            "time": round(t_val, 3),
+            "label": str(ch.get("label") or ch.get("chapter") or f"Step {idx + 1}").strip(),
+            "title": str(ch.get("title") or ch.get("label") or f"Step {idx + 1}").strip(),
+            "subtitle": str(ch.get("subtitle") or "").strip(),
+            "accent": _safe_hex_color(ch.get("accent"), fallback="#41f0dc"),
+        })
+    return out
+
+
+def _normalize_tips(raw_tips: Any) -> List[Dict[str, str]]:
+    out: List[Dict[str, str]] = []
+    if not isinstance(raw_tips, list):
+        return out
+    for tip in raw_tips:
+        if not isinstance(tip, dict):
+            continue
+        t_title = str(tip.get("title") or "").strip()
+        t_body = str(tip.get("body") or "").strip()
+        if not t_title and not t_body:
+            continue
+        tone = str(tip.get("tone") or "cyan").strip().lower()
+        if tone not in ALLOWED_TIP_TONES:
+            tone = "cyan"
+        out.append({"title": t_title, "body": t_body, "tone": tone})
+    return out
 
 
 def render_html_guide(
@@ -294,29 +570,38 @@ def render_html_guide(
     out_html: Path,
     embed_base64: bool = False,
 ) -> Dict[str, Any]:
-    """Generate a T3-native interactive HTML guide embedding looping GIFs via static <img> tags."""
-    tabs = spec.get("tabs") or []
-    if not tabs:
-        raise ValueError("Guide spec must include at least one entry in 'tabs'")
+    """Generate a T3-native interactive HTML guide embedding looping GIFs and/or MP4/WebM videos."""
+    tabs = _normalize_guide_tabs(spec)
+    top_tips = _normalize_tips(spec.get("tips"))
 
-    resolved_tabs: List[Dict[str, str]] = []
-    img_tags: List[str] = []
+    resolved_tabs: List[Dict[str, Any]] = []
+    media_tags: List[str] = []
     btn_tags: List[str] = []
+    has_any_video = False
 
     for idx, tab in enumerate(tabs):
+        if not isinstance(tab, dict):
+            raise ValueError(f"Tab {idx} must be a JSON object")
         label = str(tab.get("label") or f"Step {idx + 1}").strip()
         gif_raw = str(tab.get("gif") or "").strip()
-        if not gif_raw:
-            raise ValueError(f"Tab {idx} ({label!r}) is missing 'gif' path")
-        gif_path = Path(gif_raw).expanduser().resolve()
-        if not gif_path.is_file():
-            raise FileNotFoundError(f"GIF not found for tab {idx} ({label!r}): {gif_path}")
+        vid_raw = str(tab.get("video") or "").strip()
+        if bool(gif_raw) == bool(vid_raw):
+            if not gif_raw and not vid_raw:
+                raise ValueError(f"Tab {idx} ({label!r}) must specify exactly one of 'gif' or 'video'")
+            raise ValueError(f"Tab {idx} ({label!r}) cannot specify both 'gif' and 'video'")
 
+        is_video = bool(vid_raw)
+        media_path = Path(vid_raw if is_video else gif_raw).expanduser().resolve()
+        if not media_path.is_file():
+            kind_lbl = "Video" if is_video else "GIF"
+            raise FileNotFoundError(f"{kind_lbl} not found for tab {idx} ({label!r}): {media_path}")
+
+        mime = _media_mime_for_path(media_path, is_video=is_video)
         if embed_base64:
-            b64 = base64.b64encode(gif_path.read_bytes()).decode("ascii")
-            src_val = f"data:image/gif;base64,{b64}"
+            b64 = base64.b64encode(media_path.read_bytes()).decode("ascii")
+            src_val = f"data:{mime};base64,{b64}"
         else:
-            src_val = str(gif_path)
+            src_val = str(media_path)
 
         tone = str(tab.get("tone") or "primary").strip().lower()
         warn_cls = " warn" if tone in ("warn", "warning", "disconnect") else ""
@@ -327,14 +612,28 @@ def render_html_guide(
             f'{html_lib.escape(label)}</button>'
         )
         alt_text = str(tab.get("alt") or label)
-        img_tags.append(
-            f'      <img class="{active_cls.strip()}" data-gif="{idx}" '
-            f'src="{html_lib.escape(src_val, quote=True)}" '
-            f'alt="{html_lib.escape(alt_text, quote=True)}" />'
-        )
+        if is_video:
+            has_any_video = True
+            media_tags.append(
+                f'      <video class="{active_cls.strip()}" data-media="{idx}" data-video="{idx}" '
+                f'autoplay loop muted playsinline controls aria-label="{html_lib.escape(alt_text, quote=True)}">'
+                f'<source src="{html_lib.escape(src_val, quote=True)}" type="{html_lib.escape(mime, quote=True)}" />'
+                f'</video>'
+            )
+        else:
+            media_tags.append(
+                f'      <img class="{active_cls.strip()}" data-media="{idx}" data-gif="{idx}" '
+                f'src="{html_lib.escape(src_val, quote=True)}" '
+                f'alt="{html_lib.escape(alt_text, quote=True)}" />'
+            )
+
+        tab_tips = _normalize_tips(tab.get("tips")) or top_tips
         resolved_tabs.append({
+            "kind": "video" if is_video else "gif",
             "doText": str(tab.get("do") or ""),
             "dontText": str(tab.get("avoid") or ""),
+            "chapters": _normalize_chapters(tab.get("chapters")) if is_video else [],
+            "tips": tab_tips,
         })
 
     title = str(spec.get("title") or "Assembly & Disconnect Guide").strip()
@@ -353,6 +652,25 @@ def render_html_guide(
     tabs_bar_html = ""
     if len(tabs) > 1:
         tabs_bar_html = '  <div class="tabs" role="tablist">\n' + "\n".join(btn_tags) + "\n  </div>\n"
+
+    video_ui_html = ""
+    if has_any_video:
+        video_ui_html = (
+            '    <div class="video-meta" id="video-meta" style="display:none">\n'
+            '      <div class="live-cap" id="live-cap" style="display:none">\n'
+            '        <div class="live-t" id="live-t"></div>\n'
+            '        <div class="live-s" id="live-s"></div>\n'
+            '      </div>\n'
+            '      <div class="vbar">\n'
+            '        <div class="vbtns" id="speed-btns">\n'
+            '          <button type="button" class="vbtn" data-rate="0.5">0.5x</button>\n'
+            '          <button type="button" class="vbtn active" data-rate="1">1x</button>\n'
+            '          <button type="button" class="vbtn" data-rate="1.5">1.5x</button>\n'
+            '        </div>\n'
+            '        <div class="vbtns" id="chap-btns"></div>\n'
+            '      </div>\n'
+            '    </div>\n'
+        )
 
     html_doc = f"""<!doctype html>
 <html lang="en">
@@ -418,8 +736,36 @@ def render_html_guide(
     border: 1px solid var(--border, rgba(56,189,248,0.28));
     background: #090e1a;
   }}
-  .gif-stage img {{ width: 100%; display: none; }}
-  .gif-stage img.active {{ display: block; }}
+  .gif-stage img, .gif-stage video {{ width: 100%; height: auto; display: none; }}
+  .gif-stage img.active, .gif-stage video.active {{ display: block; }}
+  .video-meta {{ margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }}
+  .live-cap {{
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--secondary, rgba(148,163,184,0.10));
+    border-left: 3px solid #41f0dc;
+  }}
+  .live-t {{ font-size: 13px; font-weight: 700; }}
+  .live-s {{ font-size: 11px; color: var(--muted-foreground, #94a3b8); margin-top: 2px; }}
+  .vbar {{ display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }}
+  .vbtns {{ display: flex; gap: 5px; flex-wrap: wrap; }}
+  .vbtn {{
+    appearance: none;
+    cursor: pointer;
+    border: 1px solid var(--border, rgba(148,163,184,0.3));
+    background: var(--secondary, rgba(148,163,184,0.12));
+    color: var(--foreground, #0f172a);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 5px 9px;
+    border-radius: 7px;
+  }}
+  .vbtn.active {{
+    border-color: var(--accent, #0ea5e9);
+    background: var(--accent, #0ea5e9);
+    color: var(--accent-foreground, #ffffff);
+  }}
   .callouts {{
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -452,8 +798,26 @@ def render_html_guide(
   }}
   .tag.do {{ color: var(--success, #16a34a); }}
   .tag.dont {{ color: var(--destructive, #dc2626); }}
+  .tips {{
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }}
+  .tip {{
+    background: var(--card, rgba(255,255,255,0.04));
+    border: 1px solid var(--border, rgba(148,163,184,0.24));
+    border-radius: var(--radius, 10px);
+    padding: 10px 12px;
+  }}
+  .tip-t {{ font-size: 12px; font-weight: 700; margin-bottom: 4px; }}
+  .tip.tone-cyan .tip-t {{ color: var(--info, #06b6d4); }}
+  .tip.tone-orange .tip-t {{ color: var(--warning, #ea580c); }}
+  .tip.tone-green .tip-t {{ color: var(--success, #16a34a); }}
+  .tip.tone-warn .tip-t {{ color: var(--destructive, #dc2626); }}
+  .tip.tone-primary .tip-t {{ color: var(--accent, #2563eb); }}
+  .tip-b {{ font-size: 11px; color: var(--muted-foreground, #64748b); line-height: 1.4; }}
   @media (max-width: 560px) {{
-    .callouts {{ grid-template-columns: 1fr; }}
+    .callouts, .tips {{ grid-template-columns: 1fr; }}
   }}
 </style>
 </head>
@@ -461,24 +825,157 @@ def render_html_guide(
 <div class="wrap">
 {header_html}{tabs_bar_html}  <div class="card">
     <div class="gif-stage">
-{chr(10).join(img_tags)}
+{chr(10).join(media_tags)}
     </div>
-    <div class="callouts">
+{video_ui_html}    <div class="callouts" id="callouts-box">
       <div class="do-box"><span class="tag do">DO THIS</span><span id="do-txt"></span></div>
       <div class="dont-box"><span class="tag dont">AVOID</span><span id="dont-txt"></span></div>
     </div>
   </div>
+  <div class="tips" id="tips-box" style="display:none"></div>
 </div>
 <script>
 const COPY = {copy_json};
+let activeIdx = 0;
+let playbackRate = 1.0;
+
+function getActiveVideo() {{
+  return document.querySelector(`video[data-video="${{activeIdx}}"]`);
+}}
+
+function syncVideoCaption() {{
+  const tab = COPY[activeIdx];
+  const capWrap = document.getElementById("live-cap");
+  if (!tab || tab.kind !== "video" || !capWrap) return;
+  const chaps = tab.chapters || [];
+  if (!chaps.length) {{
+    capWrap.style.display = "none";
+    return;
+  }}
+  const vid = getActiveVideo();
+  const ct = vid ? (vid.currentTime || 0) : 0;
+  let cur = chaps[0];
+  let curIdx = 0;
+  for (let k = 0; k < chaps.length; k++) {{
+    if (ct >= chaps[k].time) {{ cur = chaps[k]; curIdx = k; }}
+  }}
+  capWrap.style.display = "block";
+  capWrap.style.borderLeftColor = cur.accent || "#41f0dc";
+  const tEl = document.getElementById("live-t");
+  const sEl = document.getElementById("live-s");
+  tEl.textContent = cur.title || cur.label || "";
+  sEl.textContent = cur.subtitle || "";
+  const curLbl = cur.label || ("Step " + (curIdx + 1));
+  document.querySelectorAll("#chap-btns .vbtn").forEach((b) => {{
+    b.classList.toggle("active", b.dataset.label === curLbl);
+  }});
+}}
+
+function renderTips(tips) {{
+  const box = document.getElementById("tips-box");
+  box.textContent = "";
+  if (!tips || !tips.length) {{
+    box.style.display = "none";
+    return;
+  }}
+  box.style.display = "grid";
+  tips.forEach((tip) => {{
+    const card = document.createElement("div");
+    card.className = "tip tone-" + (tip.tone || "cyan");
+    const h = document.createElement("div");
+    h.className = "tip-t";
+    h.textContent = tip.title || "";
+    const p = document.createElement("div");
+    p.className = "tip-b";
+    p.textContent = tip.body || "";
+    card.appendChild(h);
+    card.appendChild(p);
+    box.appendChild(card);
+  }});
+}}
+
+function renderChapters(chaps) {{
+  const wrap = document.getElementById("chap-btns");
+  if (!wrap) return;
+  wrap.textContent = "";
+  const seenLabels = new Set();
+  (chaps || []).forEach((ch, idx) => {{
+    const lbl = ch.label || ("Step " + (idx + 1));
+    if (seenLabels.has(lbl)) return;
+    seenLabels.add(lbl);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "vbtn" + (idx === 0 ? " active" : "");
+    btn.dataset.cidx = String(idx);
+    btn.dataset.label = lbl;
+    btn.textContent = lbl;
+    btn.addEventListener("click", () => {{
+      const vid = getActiveVideo();
+      if (!vid) return;
+      vid.currentTime = ch.time || 0;
+      syncVideoCaption();
+      const pr = vid.play();
+      if (pr && typeof pr.catch === "function") pr.catch(() => {{}});
+    }});
+    wrap.appendChild(btn);
+  }});
+}}
+
 function selectTab(i) {{
   if (i < 0 || i >= COPY.length) return;
+  activeIdx = i;
   document.querySelectorAll(".tab").forEach((b, k) => b.classList.toggle("active", k === i));
-  document.querySelectorAll("[data-gif]").forEach((el, k) => el.classList.toggle("active", k === i));
-  document.getElementById("do-txt").textContent = COPY[i].doText;
-  document.getElementById("dont-txt").textContent = COPY[i].dontText;
+  document.querySelectorAll("[data-media]").forEach((el) => {{
+    const isAct = Number(el.dataset.media) === i;
+    el.classList.toggle("active", isAct);
+    if (el.tagName === "VIDEO") {{
+      if (isAct) {{
+        el.playbackRate = playbackRate;
+        const pr = el.play();
+        if (pr && typeof pr.catch === "function") pr.catch(() => {{}});
+      }} else {{
+        el.pause();
+      }}
+    }}
+  }});
+  const tab = COPY[i];
+  const doTxt = tab.doText || "";
+  const dontTxt = tab.dontText || "";
+  const cbox = document.getElementById("callouts-box");
+  if (doTxt || dontTxt) {{
+    cbox.style.display = "grid";
+    document.getElementById("do-txt").textContent = doTxt;
+    document.getElementById("dont-txt").textContent = dontTxt;
+  }} else {{
+    cbox.style.display = "none";
+  }}
+  const vmeta = document.getElementById("video-meta");
+  if (vmeta) {{
+    if (tab.kind === "video") {{
+      vmeta.style.display = "flex";
+      renderChapters(tab.chapters);
+      syncVideoCaption();
+    }} else {{
+      vmeta.style.display = "none";
+    }}
+  }}
+  renderTips(tab.tips);
 }}
+
 document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => selectTab(Number(b.dataset.idx))));
+document.querySelectorAll("video[data-video]").forEach((v) => {{
+  v.addEventListener("timeupdate", () => {{
+    if (Number(v.dataset.video) === activeIdx) syncVideoCaption();
+  }});
+}});
+document.querySelectorAll("#speed-btns .vbtn").forEach((btn) => {{
+  btn.addEventListener("click", () => {{
+    playbackRate = Number(btn.dataset.rate) || 1.0;
+    document.querySelectorAll("#speed-btns .vbtn").forEach(b => b.classList.toggle("active", b === btn));
+    const vid = getActiveVideo();
+    if (vid) vid.playbackRate = playbackRate;
+  }});
+}});
 selectTab(0);
 </script>
 </body>
@@ -491,6 +988,7 @@ selectTab(0);
         "verdict": "OK",
         "out_html": str(out_path),
         "tab_count": len(tabs),
+        "has_video": has_any_video,
         "embed_base64": embed_base64,
         "bytes": out_path.stat().st_size,
     }
@@ -1308,6 +1806,674 @@ def animate_studio(
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
+_STOPMOTION_WORKER = r'''
+import json, math, pathlib, subprocess, sys, tempfile
+
+try:
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
+except Exception as exc:
+    print(json.dumps({"verdict": "DEPENDENCY_ERROR", "error": str(exc)}))
+    sys.exit(42)
+
+cfg = json.loads(sys.argv[1])
+out_mp4 = pathlib.Path(cfg["output"])
+fps = int(cfg["fps"])
+out_w = int(cfg["width"])
+explicit_h = cfg.get("height")
+caption_bar = bool(cfg.get("caption_bar", True))
+shots = cfg["shots"]
+ffmpeg_cmd = cfg["ffmpeg"]
+
+def hex_rgb(hx, fb=(65, 240, 220)):
+    s = str(hx or "").strip().lstrip("#")
+    if len(s) == 6:
+        try:
+            return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+        except Exception:
+            pass
+    return fb
+
+def load_font(sz, bold=True):
+    paths = (
+        ("/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
+        if bold
+        else ("/System/Library/Fonts/Supplemental/Arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+    )
+    for fp in paths:
+        if pathlib.Path(fp).exists():
+            try:
+                return ImageFont.truetype(fp, sz)
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+def ellipsize(draw, text, font, max_w):
+    if not text or max_w <= 20:
+        return ""
+    if draw.textbbox((0, 0), text, font=font)[2] <= max_w:
+        return text
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        cand = text[:mid].rstrip() + "..."
+        if draw.textbbox((0, 0), cand, font=font)[2] <= max_w:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo].rstrip() + "..." if lo > 0 else ""
+
+# Load and EXIF-orient every unique input photo once so corrupt files fail cleanly as INPUT_ERROR
+img_cache = {}
+first_size = None
+for sh in shots:
+    for fr in sh["frames"]:
+        fp = fr["path"]
+        if fp not in img_cache:
+            try:
+                with Image.open(fp) as raw_im:
+                    im = ImageOps.exif_transpose(raw_im).convert("RGB")
+            except Exception as exc:
+                print(json.dumps({"verdict": "INPUT_ERROR", "error": f"Failed to decode image {fp}: {exc}"}))
+                sys.exit(43)
+            img_cache[fp] = im
+            if first_size is None:
+                first_size = im.size
+
+if explicit_h is not None:
+    photo_h = max(160, min(1920, int(explicit_h)))
+    photo_h -= photo_h % 2
+else:
+    fw, fh = first_size
+    photo_h = max(160, min(1920, int(round(out_w * fh / float(max(1, fw))))))
+    if photo_h % 2 == 1:
+        photo_h += 1
+
+bar_h = 56 if caption_bar else 0
+canvas_h = photo_h + bar_h
+target_ar = out_w / float(photo_h)
+
+def cover_slider_crop(im, zoom, pan_x, pan_y):
+    iw, ih = im.size
+    src_ar = iw / float(max(1, ih))
+    if src_ar >= target_ar:
+        base_h = float(ih)
+        base_w = base_h * target_ar
+    else:
+        base_w = float(iw)
+        base_h = base_w / target_ar
+    z = max(1.0, float(zoom))
+    cw = base_w / z
+    ch = base_h / z
+    cx = iw * 0.5 + pan_x * iw
+    cy = ih * 0.5 + pan_y * ih
+    x0 = max(0.0, min(iw - cw, cx - cw * 0.5))
+    y0 = max(0.0, min(ih - ch, cy - ch * 0.5))
+    cropped = im.crop((x0, y0, x0 + cw, y0 + ch))
+    return cropped.resize((out_w, photo_h), Image.Resampling.LANCZOS)
+
+font_t = load_font(16 if out_w >= 640 else 13, bold=True)
+font_s = load_font(12 if out_w >= 640 else 10, bold=False)
+
+def compose_frame(photo_im, shot_idx, n_shots, title, subtitle, accent_rgb, overall_prog):
+    if not caption_bar:
+        return photo_im
+    can = Image.new("RGB", (out_w, canvas_h), (13, 18, 29))
+    can.paste(photo_im, (0, 0))
+    dr = ImageDraw.Draw(can)
+    dr.rectangle([0, photo_h, out_w, photo_h + 2], fill=accent_rgb)
+    # Right-side step dots or compact counter
+    if n_shots <= 14:
+        dot_span = n_shots * 11
+        right_pad = dot_span + 22
+        dx0 = out_w - right_pad + 8
+        dy = photo_h + 24
+        for k in range(n_shots):
+            col = accent_rgb if k == shot_idx else ((120, 140, 165) if k < shot_idx else (52, 65, 84))
+            r = 4 if k == shot_idx else 3
+            cx = dx0 + k * 11
+            dr.ellipse([cx - r, dy - r, cx + r, dy + r], fill=col)
+    else:
+        ctr = f"{shot_idx + 1}/{n_shots}"
+        right_pad = 64
+        dr.text((out_w - 52, photo_h + 17), ctr, font=font_s, fill=accent_rgb)
+    max_txt_w = max(80, out_w - right_pad - 20)
+    t_txt = ellipsize(dr, title, font_t, max_txt_w)
+    s_txt = ellipsize(dr, subtitle, font_s, max_txt_w)
+    dr.text((14, photo_h + 9), t_txt, font=font_t, fill=(241, 245, 249))
+    if s_txt:
+        dr.text((14, photo_h + 31), s_txt, font=font_s, fill=(148, 163, 184))
+    dr.rectangle([0, canvas_h - 3, out_w, canvas_h], fill=(30, 41, 59))
+    dr.rectangle([0, canvas_h - 3, int(round(out_w * max(0.0, min(1.0, overall_prog)))), canvas_h], fill=accent_rgb)
+    return can
+
+total_frames = 0
+for sh in shots:
+    frs = sh["frames"]
+    bf = int(sh["blend_frames"])
+    total_frames += sum(int(f["hold_frames"]) for f in frs) + max(0, len(frs) - 1) * bf
+
+n_shots = len(shots)
+chapters = []
+frame_idx = 0
+
+with tempfile.TemporaryDirectory() as td:
+    tdir = pathlib.Path(td)
+    for si, sh in enumerate(shots):
+        frs = sh["frames"]
+        bf = int(sh["blend_frames"])
+        shot_total = sum(int(f["hold_frames"]) for f in frs) + max(0, len(frs) - 1) * bf
+        z0 = float(sh["zoom_start"])
+        z1 = float(sh["zoom_end"])
+        px = float(sh["pan_x"])
+        py = float(sh["pan_y"])
+        acc_hex = sh["accent"]
+        acc_rgb = hex_rgb(acc_hex)
+        title = sh["title"]
+        subtitle = sh["subtitle"]
+        chapters.append({
+            "time": round(frame_idx / float(fps), 3),
+            "frame": frame_idx,
+            "label": sh["chapter"],
+            "title": title,
+            "subtitle": subtitle,
+            "accent": acc_hex,
+        })
+        local_i = 0
+        for fi, fr in enumerate(frs):
+            im_cur = img_cache[fr["path"]]
+            hold = int(fr["hold_frames"])
+            for _ in range(hold):
+                u = local_i / float(max(1, shot_total - 1))
+                z = z0 + (z1 - z0) * u
+                photo = cover_slider_crop(im_cur, z, px * (u - 0.5), py * (u - 0.5))
+                prog = frame_idx / float(max(1, total_frames - 1))
+                out_im = compose_frame(photo, si, n_shots, title, subtitle, acc_rgb, prog)
+                out_im.save(tdir / f"seq_{frame_idx:05d}.png")
+                frame_idx += 1
+                local_i += 1
+            if fi < len(frs) - 1 and bf > 0:
+                im_nxt = img_cache[frs[fi + 1]["path"]]
+                for bi in range(bf):
+                    alpha = (bi + 1) / float(bf + 1)
+                    u = local_i / float(max(1, shot_total - 1))
+                    z = z0 + (z1 - z0) * u
+                    p0 = cover_slider_crop(im_cur, z, px * (u - 0.5), py * (u - 0.5))
+                    p1 = cover_slider_crop(im_nxt, z, px * (u - 0.5), py * (u - 0.5))
+                    blended = Image.blend(p0, p1, alpha)
+                    prog = frame_idx / float(max(1, total_frames - 1))
+                    out_im = compose_frame(blended, si, n_shots, title, subtitle, acc_rgb, prog)
+                    out_im.save(tdir / f"seq_{frame_idx:05d}.png")
+                    frame_idx += 1
+                    local_i += 1
+
+    pat = str(tdir / "seq_%05d.png")
+    subprocess.run(
+        [
+            ffmpeg_cmd, "-y", "-loglevel", "error",
+            "-framerate", str(fps),
+            "-i", pat,
+            "-c:v", "libx264",
+            "-preset", "medium",
+            "-crf", "20",
+            "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
+            str(out_mp4),
+        ],
+        check=True,
+    )
+
+print(json.dumps({
+    "verdict": "OK",
+    "output": str(out_mp4),
+    "bytes": out_mp4.stat().st_size,
+    "fps": fps,
+    "width": out_w,
+    "height": canvas_h,
+    "frame_count": frame_idx,
+    "duration_sec": round(frame_idx / float(fps), 2),
+    "unique_photos": len(img_cache),
+    "encoder": "pillow-ffmpeg",
+    "degraded": [],
+    "chapters": chapters,
+}))
+'''
+
+
+def _require_strict_int(val: Any, name: str, lo: int, hi: int) -> int:
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(f"{name} must be an integer between {lo} and {hi}, got {val!r}")
+    if val < lo or val > hi:
+        raise ValueError(f"{name} must be between {lo} and {hi}, got {val}")
+    return val
+
+
+def _require_finite_float(val: Any, name: str, lo: float, hi: float) -> float:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"{name} must be a number between {lo} and {hi}, got {val!r}")
+    f = float(val)
+    if not math.isfinite(f) or f < lo or f > hi:
+        raise ValueError(f"{name} must be finite and between {lo} and {hi}, got {val!r}")
+    return f
+
+
+def _validate_stopmotion_spec(
+    spec: Dict[str, Any],
+    output_mp4: Path,
+    output_gif: Optional[Path] = None,
+    fps: Optional[int] = None,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+    encoder: str = "auto",
+    base_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Validate and normalize a stop-motion storyboard spec before running any encoder."""
+    if not isinstance(spec, dict):
+        raise ValueError("Stop-motion storyboard spec must be a JSON object")
+    if encoder not in ("auto", "pillow", "ffmpeg"):
+        raise ValueError(f"encoder must be 'auto', 'pillow', or 'ffmpeg', got {encoder!r}")
+
+    out_mp4 = Path(output_mp4).resolve()
+    out_gif = Path(output_gif).resolve() if output_gif is not None else None
+    if out_gif is not None and out_gif == out_mp4:
+        raise ValueError("output_gif path must not match output_mp4 path")
+
+    fps_val = _require_strict_int(spec.get("fps", 24) if fps is None else fps, "fps", 8, 60)
+    raw_w = spec.get("width", 960) if width is None else width
+    width_val = _require_strict_int(raw_w, "width", 320, 1920)
+    width_val -= width_val % 2
+
+    raw_h = spec.get("height") if height is None else height
+    height_val: Optional[int] = None
+    if raw_h is not None:
+        height_val = _require_strict_int(raw_h, "height", 160, 1920)
+        height_val -= height_val % 2
+
+    raw_shots = spec.get("shots")
+    if not isinstance(raw_shots, list) or not raw_shots:
+        raise ValueError("Storyboard spec must contain a non-empty 'shots' list")
+
+    norm_shots: List[Dict[str, Any]] = []
+    unique_paths: List[str] = []
+    seen_paths = set()
+    for si, sh in enumerate(raw_shots):
+        if not isinstance(sh, dict):
+            raise ValueError(f"shots[{si}] must be a JSON object")
+        raw_frames = sh.get("frames")
+        if not isinstance(raw_frames, list) or not raw_frames:
+            raise ValueError(f"shots[{si}].frames must be a non-empty list")
+
+        blend_frames = _require_strict_int(sh.get("blend_frames", 1), f"shots[{si}].blend_frames", 0, 6)
+        zoom_start = _require_finite_float(sh.get("zoom_start", 1.0), f"shots[{si}].zoom_start", 1.0, 1.5)
+        zoom_end = _require_finite_float(sh.get("zoom_end", 1.03), f"shots[{si}].zoom_end", 1.0, 1.5)
+        pan_x = _require_finite_float(sh.get("pan_x", 0.0), f"shots[{si}].pan_x", -0.25, 0.25)
+        pan_y = _require_finite_float(sh.get("pan_y", 0.0), f"shots[{si}].pan_y", -0.25, 0.25)
+
+        norm_frames: List[Dict[str, Any]] = []
+        for fi, fr in enumerate(raw_frames):
+            if isinstance(fr, str):
+                raw_fp = fr
+                hold = 6
+            elif isinstance(fr, dict):
+                raw_fp = str(fr.get("path") or "").strip()
+                hold = _require_strict_int(fr.get("hold_frames", 6), f"shots[{si}].frames[{fi}].hold_frames", 1, 600)
+            else:
+                raise ValueError(f"shots[{si}].frames[{fi}] must be a frame object or path string")
+            if not raw_fp:
+                raise ValueError(f"shots[{si}].frames[{fi}] is missing a valid 'path'")
+            p = Path(raw_fp)
+            if not p.is_absolute() and base_dir is not None:
+                p = (Path(base_dir) / p).resolve()
+            else:
+                p = p.resolve()
+            if not p.is_file():
+                raise FileNotFoundError(f"Stop-motion frame image not found: {p}")
+            if p == out_mp4 or (out_gif is not None and p == out_gif):
+                raise ValueError(f"Input frame path collides with output path: {p}")
+            p_str = str(p)
+            if p_str not in seen_paths:
+                seen_paths.add(p_str)
+                unique_paths.append(p_str)
+            norm_frames.append({"path": p_str, "hold_frames": hold})
+
+        chapter_lbl = str(sh.get("chapter") or sh.get("id") or f"Step {si + 1}").strip()
+        title_txt = str(sh.get("title") or chapter_lbl).strip()
+        sub_txt = str(sh.get("subtitle") or "").strip()
+        norm_shots.append({
+            "id": str(sh.get("id") or f"shot_{si + 1}"),
+            "chapter": chapter_lbl,
+            "title": title_txt,
+            "subtitle": sub_txt,
+            "accent": _safe_hex_color(sh.get("accent"), fallback="#41f0dc"),
+            "blend_frames": blend_frames,
+            "zoom_start": zoom_start,
+            "zoom_end": zoom_end,
+            "pan_x": pan_x,
+            "pan_y": pan_y,
+            "frames": norm_frames,
+        })
+
+    return {
+        "out_mp4": out_mp4,
+        "out_gif": out_gif,
+        "fps": fps_val,
+        "width": width_val,
+        "height": height_val,
+        "shots": norm_shots,
+        "unique_paths": unique_paths,
+    }
+
+
+def _probe_image_size_ffprobe(image_path: str) -> Optional[Tuple[int, int]]:
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin:
+        return None
+    proc = subprocess.run(
+        [
+            ffprobe_bin, "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=width,height",
+            "-of", "csv=s=x:p=0",
+            image_path,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    line = (proc.stdout or "").strip().splitlines()
+    if not line or "x" not in line[0]:
+        return None
+    try:
+        w_s, h_s = line[0].split("x", 1)
+        w, h = int(w_s), int(h_s)
+        if w > 0 and h > 0:
+            return (w, h)
+    except ValueError:
+        pass
+    return None
+
+
+def _link_or_copy(src: Path, dst: Path) -> None:
+    try:
+        os.symlink(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def _build_stopmotion_ffmpeg_fallback(
+    validated: Dict[str, Any],
+    ffmpeg_bin: str,
+) -> Dict[str, Any]:
+    """Pure-ffmpeg encoder with fixed even-canvas normalization and deterministic numbered frame schedule."""
+    out_mp4: Path = validated["out_mp4"]
+    fps: int = validated["fps"]
+    out_w: int = validated["width"]
+    explicit_h: Optional[int] = validated["height"]
+    shots: List[Dict[str, Any]] = validated["shots"]
+    unique_paths: List[str] = validated["unique_paths"]
+
+    if explicit_h is not None:
+        out_h = explicit_h
+    else:
+        dims = _probe_image_size_ffprobe(unique_paths[0])
+        if dims is not None:
+            out_h = max(160, min(1920, int(round(out_w * dims[1] / float(dims[0])))))
+        else:
+            out_h = max(160, min(1920, int(round(out_w * 2.0 / 3.0))))
+        if out_h % 2 == 1:
+            out_h += 1
+
+    scale_crop_vf = f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h},setsar=1"
+
+    with tempfile.TemporaryDirectory() as td:
+        tdir = Path(td)
+        norm_map: Dict[str, Path] = {}
+        for idx, src_path in enumerate(unique_paths):
+            norm_png = tdir / f"norm_{idx:04d}.png"
+            proc = subprocess.run(
+                [
+                    ffmpeg_bin, "-y", "-loglevel", "error",
+                    "-i", src_path,
+                    "-vf", scale_crop_vf,
+                    "-frames:v", "1",
+                    str(norm_png),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0 or not norm_png.is_file():
+                raise ValueError(f"Failed to decode image {src_path}: {proc.stderr.strip() or 'ffmpeg decode error'}")
+            norm_map[src_path] = norm_png
+
+        chapters: List[Dict[str, Any]] = []
+        frame_idx = 0
+        blend_cache: Dict[Tuple[str, str, int, int], Path] = {}
+        blend_counter = 0
+
+        for sh in shots:
+            chapters.append({
+                "time": round(frame_idx / float(fps), 3),
+                "frame": frame_idx,
+                "label": sh["chapter"],
+                "title": sh["title"],
+                "subtitle": sh["subtitle"],
+                "accent": sh["accent"],
+            })
+            frs = sh["frames"]
+            bf = int(sh["blend_frames"])
+            for fi, fr in enumerate(frs):
+                src_norm = norm_map[fr["path"]]
+                for _ in range(int(fr["hold_frames"])):
+                    _link_or_copy(src_norm, tdir / f"seq_{frame_idx:05d}.png")
+                    frame_idx += 1
+                if fi < len(frs) - 1 and bf > 0:
+                    nxt_norm = norm_map[frs[fi + 1]["path"]]
+                    for bi in range(bf):
+                        key = (fr["path"], frs[fi + 1]["path"], bi, bf)
+                        b_png = blend_cache.get(key)
+                        if b_png is None:
+                            alpha = (bi + 1) / float(bf + 1)
+                            b_png = tdir / f"blend_{blend_counter:04d}.png"
+                            blend_counter += 1
+                            expr = f"A*{1.0 - alpha:.6f}+B*{alpha:.6f}"
+                            b_proc = subprocess.run(
+                                [
+                                    ffmpeg_bin, "-y", "-loglevel", "error",
+                                    "-i", str(src_norm),
+                                    "-i", str(nxt_norm),
+                                    "-filter_complex", f"[0:v]format=rgb24[a];[1:v]format=rgb24[b];[a][b]blend=all_expr='{expr}'",
+                                    "-frames:v", "1",
+                                    str(b_png),
+                                ],
+                                capture_output=True,
+                                text=True,
+                                check=False,
+                            )
+                            if b_proc.returncode != 0 or not b_png.is_file():
+                                raise RuntimeError(f"ffmpeg blend failed: {b_proc.stderr.strip()}")
+                            blend_cache[key] = b_png
+                        _link_or_copy(b_png, tdir / f"seq_{frame_idx:05d}.png")
+                        frame_idx += 1
+
+        pat = str(tdir / "seq_%05d.png")
+        enc = subprocess.run(
+            [
+                ffmpeg_bin, "-y", "-loglevel", "error",
+                "-framerate", str(fps),
+                "-i", pat,
+                "-c:v", "libx264",
+                "-preset", "medium",
+                "-crf", "20",
+                "-pix_fmt", "yuv420p",
+                "-movflags", "+faststart",
+                str(out_mp4),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if enc.returncode != 0 or not out_mp4.is_file():
+            raise RuntimeError(f"ffmpeg stop-motion encode failed: {enc.stderr.strip()}")
+
+    return {
+        "verdict": "OK",
+        "output": str(out_mp4),
+        "bytes": out_mp4.stat().st_size,
+        "fps": fps,
+        "width": out_w,
+        "height": out_h,
+        "frame_count": frame_idx,
+        "duration_sec": round(frame_idx / float(fps), 2),
+        "unique_photos": len(unique_paths),
+        "encoder": "ffmpeg-fallback",
+        "degraded": ["slider_zoom", "caption_bar"],
+        "chapters": chapters,
+    }
+
+
+def _render_gif_from_mp4(mp4_path: Path, gif_path: Path, ffmpeg_bin: str, fps: int, width: int) -> None:
+    gif_fps = max(8, min(12, fps))
+    gif_w = min(680, width)
+    with tempfile.TemporaryDirectory() as td:
+        pal = Path(td) / "palette.png"
+        vf_pal = f"fps={gif_fps},scale={gif_w}:-1:flags=lanczos,palettegen=max_colors=192:stats_mode=diff"
+        vf_use = f"fps={gif_fps},scale={gif_w}:-1:flags=lanczos[x];[x][1:v]paletteuse=dither=sierra2_4a:diff_mode=rectangle"
+        p1 = subprocess.run(
+            [ffmpeg_bin, "-y", "-loglevel", "error", "-i", str(mp4_path), "-vf", vf_pal, str(pal)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if p1.returncode != 0:
+            raise RuntimeError(f"GIF palettegen failed: {p1.stderr.strip()}")
+        p2 = subprocess.run(
+            [ffmpeg_bin, "-y", "-loglevel", "error", "-i", str(mp4_path), "-i", str(pal), "-lavfi", vf_use, "-loop", "0", str(gif_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if p2.returncode != 0:
+            raise RuntimeError(f"GIF encode failed: {p2.stderr.strip()}")
+
+
+def build_stopmotion(
+    spec: Dict[str, Any],
+    output_mp4: Path,
+    output_gif: Optional[Path] = None,
+    fps: Optional[int] = None,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+    caption_bar: bool = True,
+    encoder: str = "auto",
+    base_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Compile locked-camera real-life stop-motion photos into a 24fps H.264 MP4 (and optional GIF)."""
+    validated = _validate_stopmotion_spec(
+        spec,
+        output_mp4=output_mp4,
+        output_gif=output_gif,
+        fps=fps,
+        width=width,
+        height=height,
+        encoder=encoder,
+        base_dir=base_dir,
+    )
+    out_mp4: Path = validated["out_mp4"]
+    out_gif: Optional[Path] = validated["out_gif"]
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return {
+            "verdict": "FALLBACK_WEBGL",
+            "reason": "ffmpeg not found on PATH; use render-webgl for offline 60fps 3D HTML guides.",
+        }
+
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    if out_gif is not None:
+        out_gif.parent.mkdir(parents=True, exist_ok=True)
+
+    result: Optional[Dict[str, Any]] = None
+    if encoder in ("auto", "pillow"):
+        has_pil = importlib.util.find_spec("PIL") is not None
+        uv_bin = shutil.which("uv")
+        cmd_prefix: Optional[List[str]] = None
+        if has_pil:
+            cmd_prefix = [sys.executable]
+        elif uv_bin:
+            cmd_prefix = [uv_bin, "run", "--with", "pillow", "python3"]
+
+        if cmd_prefix is None:
+            if encoder == "pillow":
+                return {
+                    "verdict": "FALLBACK_WEBGL",
+                    "reason": "Pillow or uv not found for pillow encoder; retry with --encoder auto or use render-webgl.",
+                }
+        else:
+            cfg = json.dumps({
+                "output": str(out_mp4),
+                "fps": validated["fps"],
+                "width": validated["width"],
+                "height": validated["height"],
+                "caption_bar": bool(caption_bar),
+                "shots": validated["shots"],
+                "ffmpeg": ffmpeg_bin,
+            })
+            with tempfile.TemporaryDirectory() as td:
+                worker_py = Path(td) / "stopmotion_worker.py"
+                worker_py.write_text(_STOPMOTION_WORKER, encoding="utf-8")
+                proc = subprocess.run(
+                    cmd_prefix + [str(worker_py), cfg],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            if proc.returncode == 0:
+                lines = [ln for ln in proc.stdout.strip().splitlines() if ln.strip()]
+                if not lines:
+                    raise RuntimeError("build-stopmotion worker succeeded without JSON output")
+                result = json.loads(lines[-1])
+            else:
+                parsed_err: Optional[Dict[str, Any]] = None
+                for ln in reversed(proc.stdout.strip().splitlines()):
+                    try:
+                        cand = json.loads(ln)
+                        if isinstance(cand, dict) and cand.get("verdict"):
+                            parsed_err = cand
+                            break
+                    except json.JSONDecodeError:
+                        continue
+                if parsed_err and parsed_err.get("verdict") == "INPUT_ERROR":
+                    raise ValueError(str(parsed_err.get("error") or "Invalid input image"))
+                is_dep_err = (
+                    proc.returncode == 42
+                    or (parsed_err is not None and parsed_err.get("verdict") == "DEPENDENCY_ERROR")
+                    or (cmd_prefix[0] == uv_bin and parsed_err is None)
+                )
+                if is_dep_err and encoder == "auto":
+                    result = None
+                elif is_dep_err and encoder == "pillow":
+                    return {
+                        "verdict": "FALLBACK_WEBGL",
+                        "reason": f"Pillow worker dependency failed: {(parsed_err or {}).get('error') or proc.stderr.strip()}",
+                    }
+                else:
+                    raise RuntimeError(
+                        f"build-stopmotion worker failed ({proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}"
+                    )
+
+    if result is None:
+        result = _build_stopmotion_ffmpeg_fallback(validated, ffmpeg_bin)
+
+    if out_gif is not None:
+        _render_gif_from_mp4(out_mp4, out_gif, ffmpeg_bin, int(result["fps"]), int(result["width"]))
+        result["gif"] = str(out_gif)
+        result["gif_bytes"] = out_gif.stat().st_size
+
+    return result
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Post-print animated assembly and disconnect guide generator (pure Python stdlib)."
@@ -1318,10 +2484,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ins.add_argument("--input", required=True, help="Path to .3mf, .stl, or .npz model.")
     p_ins.add_argument("--manifest", default=None, help="Optional plate_manifest.json path.")
 
-    p_html = sub.add_parser("render-html", help="Wrap looping GIF(s) and DO/AVOID callouts in T3-native HTML.")
-    p_html.add_argument("--spec", required=True, help="JSON guide bundle with title and tabs[].")
+    p_html = sub.add_parser("render-html", help="Wrap looping MP4 video(s) and/or GIF(s) and callouts in T3-native HTML.")
+    p_html.add_argument("--spec", required=True, help="JSON guide bundle with title and video or tabs[].")
     p_html.add_argument("--out-html", required=True, help="Destination .html path.")
-    p_html.add_argument("--embed-base64", action="store_true", help="Inline GIFs as base64 data URIs for standalone sharing.")
+    p_html.add_argument("--embed-base64", action="store_true", help="Inline MP4/WebM/GIF media as base64 data URIs for standalone sharing.")
+
+    p_sm = sub.add_parser("build-stopmotion", help="Compile locked-camera real-life stop-motion photos into a 24fps H.264 MP4.")
+    p_sm.add_argument("--spec", required=True, help="Storyboard JSON with shots[] and locked-camera frames[].")
+    p_sm.add_argument("--output", required=True, help="Destination .mp4 path.")
+    p_sm.add_argument("--out-gif", default=None, help="Optional companion palette-optimized GIF89a path.")
+    p_sm.add_argument("--fps", type=int, default=None, help="Override storyboard FPS (8-60, default 24).")
+    p_sm.add_argument("--width", type=int, default=None, help="Override output width in pixels (320-1920, even).")
+    p_sm.add_argument("--height", type=int, default=None, help="Optional fixed photo height in pixels (160-1920, even).")
+    p_sm.add_argument("--no-caption-bar", action="store_true", help="Omit the bottom step caption bar on Pillow-encoded MP4s.")
+    p_sm.add_argument(
+        "--encoder",
+        choices=["auto", "pillow", "ffmpeg"],
+        default="auto",
+        help="Encoder backend: auto (Pillow + ffmpeg with pure-ffmpeg fallback), pillow, or ffmpeg.",
+    )
 
     p_gl = sub.add_parser("render-webgl", help="Generate offline zero-dep 60fps WebGL2 3D HTML guide from a .3mf.")
     p_gl.add_argument("--input", required=True, help="Path to .3mf, .stl, or .npz model.")
@@ -1354,6 +2535,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             res = render_html_guide(spec, Path(args.out_html), embed_base64=bool(args.embed_base64))
             print(json.dumps(res, indent=2))
             return 0
+        if args.command == "build-stopmotion":
+            sp_path = Path(args.spec).resolve()
+            spec = json.loads(sp_path.read_text(encoding="utf-8"))
+            res = build_stopmotion(
+                spec,
+                Path(args.output),
+                output_gif=Path(args.out_gif) if args.out_gif else None,
+                fps=args.fps,
+                width=args.width,
+                height=args.height,
+                caption_bar=not bool(args.no_caption_bar),
+                encoder=args.encoder,
+                base_dir=sp_path.parent,
+            )
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("verdict") == "OK" else 1
         if args.command == "render-webgl":
             res = render_webgl_guide(
                 Path(args.input),

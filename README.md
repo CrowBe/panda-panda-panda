@@ -73,7 +73,15 @@ The bundled agent skill reuses a single Bambu Studio window (`open -g -a BambuSt
 
 ### Animated post-print assembly and disconnect guides
 
-Right after a print starts, `bambu_guide.py` inspects the sent `.3mf` for multi-part assembly steps, mid-print `--pause-z` hardware inserts, tree supports, outer brims, standing stabilizer fins, or print-in-place flexi joints. When post-print steps exist, it builds a looping 24fps HD GIF (or an offline 60fps WebGL2 3D fallback when running without image generation or `ffmpeg`) and displays it inline as an interactive HTML card with DO and AVOID callouts.
+Right after a print starts, `bambu_guide.py` inspects the sent `.3mf` for multi-part assembly steps, mid-print `--pause-z` hardware inserts, tree supports, outer brims, standing stabilizer fins, or print-in-place flexi joints.
+
+- For multi-part assemblies, the standard workflow builds a high-density, locked-camera real-life stop-motion MP4 (`build-stopmotion`) from pure image-generated studio photos + `ffmpeg` (showing gravity-clamped tabletop orientations, spaced 2 mm centered gel CA glue dots vs flood lines, piece drops, and dry-fit checks) and wraps it in an interactive HTML5 `<video>` card (`render-html --embed-base64`) with `0.5x/1x/1.5x` speed, live synced step captions, clickable chapters, and technique cards.
+- For disconnect-only prints (standing stabilizer fins, tree supports, brims), `animate-studio` turns a single studio render into a 24fps looping HD GIF.
+- When running offline without image generation or `ffmpeg`, `render-webgl` builds a zero-dependency 60fps WebGL2 3D HTML fallback directly from the `.3mf`.
+
+<p align="center">
+  <img src="assets/doghouse-stopmotion-guide.gif" alt="Real-life locked-camera stop-motion assembly guide for a 5-piece 3D-printed doghouse and articulated puppy" width="680" />
+</p>
 
 <p align="center">
   <img src="assets/bcst-assembly-guide.gif" alt="Looping animated studio guide showing 5-part BCST Swim Fast clicker plaque assembly" width="680" />
@@ -329,22 +337,29 @@ Counterbores add two sacrificial bridge layers (requiring `depth > head_depth + 
 
 ### Post-print assembly and disconnect guides
 
-Inspect any `.3mf` for assembly or support-removal steps, animate a dark-backdrop studio render into a looping 24fps GIF, wrap one or more GIFs in an inline HTML card, or build a zero-dependency 60fps WebGL2 fallback directly from the `.3mf`:
+Inspect any `.3mf` for assembly or support-removal steps (including a structured `stopmotion_plan`), compile locked-camera real-life stop-motion photos into a 24fps H.264 MP4 + companion GIF, animate single-image support-disconnect renders, wrap MP4 videos and/or GIFs in an inline HTML card, or build a zero-dependency 60fps WebGL2 fallback directly from the `.3mf`:
 
 ```bash
-# Detect assembly, support, brim, stabilizer fin, or pause-z steps
+# Detect assembly, support, brim, stabilizer fin, or pause-z steps + stopmotion_plan
 python3 scripts/bambu_guide.py inspect-steps --input out/plate.3mf
 
-# Animate a studio render into a looping 24fps HD GIF (requires ffmpeg + numpy/Pillow/scipy or uv)
-python3 scripts/bambu_guide.py animate-studio \
-  --image out/studio_exploded.jpg \
-  --mode exploded-assembly \
-  --output out/assembly_guide.gif
+# Standard multi-part assembly: compile locked-camera photos into a 24fps H.264 MP4 (+ optional GIF)
+python3 scripts/bambu_guide.py build-stopmotion \
+  --spec out/storyboard.json \
+  --output out/assembly_guide.mp4 \
+  --out-gif out/assembly_guide.gif
 
-# Wrap looping GIFs and DO/AVOID callouts in a theme-aware inline HTML card
+# Single-image support/fin disconnect: animate a studio render into a looping 24fps HD GIF
+python3 scripts/bambu_guide.py animate-studio \
+  --image out/studio_disconnect.jpg \
+  --mode disconnect-supports \
+  --output out/disconnect_guide.gif
+
+# Wrap MP4 video(s) and/or GIFs, live chapters, speed controls, and technique cards in T3-native HTML
 python3 scripts/bambu_guide.py render-html \
   --spec out/guide_bundle.json \
-  --out-html out/guide.html
+  --out-html out/guide.html \
+  --embed-base64
 
 # Offline zero-dependency fallback: live 60fps WebGL2 3D HTML directly from the .3mf
 python3 scripts/bambu_guide.py render-webgl \
@@ -369,6 +384,7 @@ panda-panda-panda/
 ├── LICENSE
 ├── assets/
 │   ├── boop-clicker-demo.gif                   # One-shotted Miso Boop clicker plaque demo
+│   ├── doghouse-stopmotion-guide.gif           # Real-life locked-camera stop-motion guide for 5-piece doghouse + puppy assembly
 │   ├── bcst-assembly-guide.gif                 # Looping studio macro guide for BCST Swim Fast assembly
 │   ├── disconnect-supports-guide.gif           # Looping studio macro guide for removing standing fins & tree supports
 │   └── hardware/                               # Part-to-result visuals for hardware drawer add-ons (magnets, NFC, 608, LED, motors/springs)
@@ -385,7 +401,7 @@ panda-panda-panda/
 │   ├── bambu_measurements.py                   # measurement provenance ledger, ISO/fit/hardware tables, empirical history
 │   ├── bambu_fit_test.py                       # 5-step labeled bore/slot/peg tolerance coupon STL generator
 │   ├── bambu_viewer.py                         # offline localhost WebGL2 3D viewer (AMS colors, cut slider, finding pins)
-│   ├── bambu_guide.py                          # post-print animated GIF & inline HTML assembly/disconnect guide generator
+│   ├── bambu_guide.py                          # post-print stop-motion MP4, studio GIF, & inline HTML assembly/disconnect guides
 │   ├── bambu_hardware.py                       # maker hardware catalog, local drawer inventory, CAD pocket specs, build suggester
 │   └── bambu_printers.py                       # printer profiles (P2S, H2D): plate, nozzle reach, presets, templates
 ├── tools/

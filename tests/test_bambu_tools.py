@@ -1630,3 +1630,479 @@ def test_guide_animate_studio_executes_both_modes_end_to_end(tmp_path: Path) -> 
     raw_disc = out_disc.read_bytes()
     assert raw_disc[:6] == b"GIF89a"
     assert b"NETSCAPE2.0" in raw_disc
+
+
+def test_guide_inspect_steps_stopmotion_plan_and_dry_glue(tmp_path: Path) -> None:
+    box_stl = _make_box_stl(tmp_path / "base.stl", 30.0, 30.0, 12.0)
+    roof_stl = _make_box_stl(tmp_path / "roof.stl", 20.0, 14.0, 6.0)
+
+    # 1. Plain single-part print -> no guide, no stopmotion_plan
+    m_plain = tmp_path / "plain.json"
+    m_plain.write_text(
+        json.dumps({
+            "preset": "0.20mm Standard @BBL P2S",
+            "objects": [{"name": "Single", "parts": [{"source": str(box_stl), "extruder": 1}]}],
+        }),
+        encoding="utf-8",
+    )
+    plain_3mf = tmp_path / "plain.3mf"
+    bambu_3mf_pack.pack_from_manifest(m_plain, plain_3mf, auto_brim=False)
+    res_plain = bambu_guide.inspect_steps(plain_3mf)
+    assert res_plain["recommended_mode"] is None
+    assert res_plain["stopmotion_plan"] is None
+
+    # 2. Multi-part glued print -> real_life_stopmotion_mp4 with glue rules and glue_sweep shots
+    m_multi = tmp_path / "multi.json"
+    m_multi.write_text(
+        json.dumps({
+            "preset": "0.20mm Standard @BBL P2S",
+            "objects": [
+                {"name": "Shell", "xy_center": [90.0, 128.0], "parts": [{"source": str(box_stl), "extruder": 4}]},
+                {"name": "Roof", "xy_center": [170.0, 128.0], "parts": [{"source": str(roof_stl), "extruder": 3}]},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    multi_3mf = tmp_path / "multi.3mf"
+    bambu_3mf_pack.pack_from_manifest(m_multi, multi_3mf, auto_brim=False)
+    res_glued = bambu_guide.inspect_steps(multi_3mf)
+    assert res_glued["recommended_mode"] == "real_life_stopmotion_mp4"
+    plan = res_glued["stopmotion_plan"]
+    assert plan is not None
+    assert plan["recommended_mode"] == "real_life_stopmotion_mp4"
+    assert plan["glue_rules"]["has_glued_steps"] is True
+    assert plan["glue_rules"]["dot_diameter_mm"] == 2.0
+    assert len(plan["glue_rules"]["tips"]) == 3
+    assert len(plan["orientation_guidance"]) >= 2
+    shot_kinds = [s["kind"] for s in plan["shot_template"]]
+    assert "flatlay" in shot_kinds
+    assert "glue_sweep" in shot_kinds
+    assert "piece_drop" in shot_kinds
+    assert "finished_hero" in shot_kinds
+
+    # 3. Multi-part explicitly dry print (glue: false, no custom assembly_steps) -> zero glue text & no glue_sweep
+    m_dry = tmp_path / "multi_dry.json"
+    m_dry.write_text(
+        json.dumps({
+            "preset": "0.20mm Standard @BBL P2S",
+            "glue": False,
+            "objects": [
+                {"name": "Shell", "xy_center": [90.0, 128.0], "parts": [{"source": str(box_stl), "extruder": 4}]},
+                {"name": "Roof", "xy_center": [170.0, 128.0], "parts": [{"source": str(roof_stl), "extruder": 3}]},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    res_dry = bambu_guide.inspect_steps(multi_3mf, manifest_path=m_dry)
+    assert res_dry["recommended_mode"] == "real_life_stopmotion_mp4"
+    asm_steps = [s for s in res_dry["steps"] if s["kind"] == "assembly"]
+    assert asm_steps and asm_steps[0]["glue"] is None
+    assert "super glue" not in asm_steps[0]["do"].lower()
+    dry_plan = res_dry["stopmotion_plan"]
+    assert dry_plan["glue_rules"]["has_glued_steps"] is False
+    assert "glue_sweep" not in [s["kind"] for s in dry_plan["shot_template"]]
+    assert any("dry" in t["title"].lower() or "snap" in t["title"].lower() for t in dry_plan["glue_rules"]["tips"])
+
+    # 4. Mixed custom steps (one dry, one glued) -> glue_sweep generated ONLY for the glued step
+    m_mix = tmp_path / "mix.json"
+    m_mix.write_text(
+        json.dumps({
+            "preset": "0.20mm Standard @BBL P2S",
+            "glue": "gel CA super glue",
+            "assembly_steps": [
+                {"title": "Snap switch dry", "glue": False, "do": "Press switch dry."},
+                {"title": "Glue roof", "do": "Seat roof on walls."},
+            ],
+            "objects": [
+                {"name": "Shell", "xy_center": [90.0, 128.0], "parts": [{"source": str(box_stl), "extruder": 4}]},
+                {"name": "Roof", "xy_center": [170.0, 128.0], "parts": [{"source": str(roof_stl), "extruder": 3}]},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    res_mix = bambu_guide.inspect_steps(multi_3mf, manifest_path=m_mix)
+    glue_sweeps = [s for s in res_mix["stopmotion_plan"]["shot_template"] if s["kind"] == "glue_sweep"]
+    assert len(glue_sweeps) == 1
+    assert "roof" in glue_sweeps[0]["description"].lower()
+
+    # 5. Mixed plate (multi-part + pause_z + supports + brim + flexi) must include every step in shot_template
+    m_full = tmp_path / "full_mixed.json"
+    m_full.write_text(
+        json.dumps({
+            "preset": "0.20mm Standard @BBL P2S",
+            "flexi_joint": True,
+            "project_overrides": {"enable_support": "1", "brim_type": "outer_only"},
+            "objects": [
+                {"name": "Shell", "xy_center": [90.0, 128.0], "parts": [{"source": str(box_stl), "extruder": 4}]},
+                {"name": "Roof", "xy_center": [170.0, 128.0], "parts": [{"source": str(roof_stl), "extruder": 3}]},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    full_3mf = tmp_path / "full_mixed.3mf"
+    bambu_3mf_pack.pack_from_manifest(m_full, full_3mf, pause_z=[6.4], auto_brim=False)
+    res_full = bambu_guide.inspect_steps(full_3mf, manifest_path=m_full)
+    full_plan = res_full["stopmotion_plan"]
+    assert full_plan["companion_disconnect_tab"] is True
+    full_kinds = [s["kind"] for s in full_plan["shot_template"]]
+    assert full_kinds[0] == "pause_insert"
+    assert "flatlay" in full_kinds
+    assert "prep_disconnect" in full_kinds
+    prep_step_kinds = {s.get("step_kind") for s in full_plan["shot_template"] if s["kind"] == "prep_disconnect"}
+    assert {"disconnect_supports", "disconnect_brim"} <= prep_step_kinds
+    assert "glue_sweep" in full_kinds
+    assert "piece_drop" in full_kinds
+    assert "flexi_loosen" in full_kinds
+    assert full_kinds[-1] == "finished_hero"
+
+    # 6. Reachable modes for pause-only and disconnect-only prints
+    pause_3mf = tmp_path / "pause_only.3mf"
+    bambu_3mf_pack.pack_from_manifest(m_plain, pause_3mf, pause_z=[5.0], auto_brim=False)
+    res_pause = bambu_guide.inspect_steps(pause_3mf)
+    assert res_pause["recommended_mode"] == "exploded_studio_gif"
+
+    m_brim = tmp_path / "brim_only.json"
+    m_brim.write_text(
+        json.dumps({
+            "preset": "0.20mm Standard @BBL P2S",
+            "project_overrides": {"brim_type": "outer_only"},
+            "objects": [{"name": "BrimOnly", "parts": [{"source": str(box_stl), "extruder": 1}]}],
+        }),
+        encoding="utf-8",
+    )
+    brim_3mf = tmp_path / "brim_only.3mf"
+    bambu_3mf_pack.pack_from_manifest(m_brim, brim_3mf, auto_brim=False)
+    res_brim = bambu_guide.inspect_steps(brim_3mf)
+    assert res_brim["recommended_mode"] == "disconnect_studio_gif"
+
+
+def test_guide_build_stopmotion_validation_and_missing_ffmpeg(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    png = tmp_path / "f1.png"
+    bambu_cad_preview._write_rgb_png(png, 64, 48, bytearray([30, 80, 140] * (64 * 48)))
+
+    # Validation errors
+    with pytest.raises(ValueError, match="shots"):
+        bambu_guide.build_stopmotion({"shots": []}, tmp_path / "out.mp4")
+    with pytest.raises(FileNotFoundError):
+        bambu_guide.build_stopmotion(
+            {"shots": [{"frames": [{"path": str(tmp_path / "missing.png"), "hold_frames": 4}]}]},
+            tmp_path / "out.mp4",
+        )
+    with pytest.raises(ValueError, match="hold_frames"):
+        bambu_guide.build_stopmotion(
+            {"shots": [{"frames": [{"path": str(png), "hold_frames": True}]}]},
+            tmp_path / "out.mp4",
+        )
+    with pytest.raises(ValueError, match="hold_frames"):
+        bambu_guide.build_stopmotion(
+            {"shots": [{"frames": [{"path": str(png), "hold_frames": 0}]}]},
+            tmp_path / "out.mp4",
+        )
+    with pytest.raises(ValueError, match="zoom_start"):
+        bambu_guide.build_stopmotion(
+            {"shots": [{"zoom_start": 0.5, "frames": [{"path": str(png), "hold_frames": 4}]}]},
+            tmp_path / "out.mp4",
+        )
+    with pytest.raises(ValueError, match="collides"):
+        bambu_guide.build_stopmotion(
+            {"shots": [{"frames": [{"path": str(png), "hold_frames": 4}]}]},
+            png,
+        )
+    with pytest.raises(ValueError, match="output_gif"):
+        bambu_guide.build_stopmotion(
+            {"shots": [{"frames": [{"path": str(png), "hold_frames": 4}]}]},
+            tmp_path / "same.mp4",
+            output_gif=tmp_path / "same.mp4",
+        )
+
+    # CLI exit code 2 on validation error
+    bad_spec = tmp_path / "bad.json"
+    bad_spec.write_text(json.dumps({"shots": []}), encoding="utf-8")
+    assert bambu_guide.main(["build-stopmotion", "--spec", str(bad_spec), "--output", str(tmp_path / "x.mp4")]) == 2
+
+    # Missing ffmpeg -> FALLBACK_WEBGL and CLI exit code 1
+    orig_which = bambu_guide.shutil.which
+    monkeypatch.setattr(
+        bambu_guide.shutil,
+        "which",
+        lambda name, *a, **kw: None if name == "ffmpeg" else orig_which(name, *a, **kw),
+    )
+    good_spec = {"shots": [{"frames": [{"path": str(png), "hold_frames": 6}]}]}
+    res = bambu_guide.build_stopmotion(good_spec, tmp_path / "out.mp4")
+    assert res["verdict"] == "FALLBACK_WEBGL"
+    spec_file = tmp_path / "good.json"
+    spec_file.write_text(json.dumps(good_spec), encoding="utf-8")
+    assert bambu_guide.main(["build-stopmotion", "--spec", str(spec_file), "--output", str(tmp_path / "out.mp4")]) == 1
+
+
+def test_guide_build_stopmotion_encoders_mixed_dims_and_ffprobe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+    import subprocess
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if ffmpeg_bin is None:
+        pytest.skip("ffmpeg not installed; skipping stop-motion encode tests")
+
+    def make_solid_png(path: Path, w: int, h: int, rgb: tuple[int, int, int]) -> Path:
+        bambu_cad_preview._write_rgb_png(path, w, h, bytearray(list(rgb) * (w * h)))
+        return path
+
+    # Mix landscape even PNG, portrait odd PNG, odd-dim landscape PNG, and real JPEG
+    f_land = make_solid_png(tmp_path / "f1_land.png", 320, 200, (240, 120, 30))
+    f_port = make_solid_png(tmp_path / "f2_port_odd.png", 181, 275, (25, 70, 185))
+    f_odd = make_solid_png(tmp_path / "f3_odd.png", 333, 211, (235, 240, 245))
+    f_jpg = tmp_path / "f4_real.jpg"
+    subprocess.run(
+        [ffmpeg_bin, "-y", "-loglevel", "error", "-i", str(f_land), "-frames:v", "1", str(f_jpg)],
+        check=True,
+    )
+
+    # Corrupt image must raise ValueError cleanly (not mask as dependency fallback)
+    corrupt = tmp_path / "corrupt.png"
+    corrupt.write_bytes(b"not-a-valid-image-at-all")
+    with pytest.raises(ValueError, match="Failed to decode image"):
+        bambu_guide.build_stopmotion(
+            {"shots": [{"frames": [{"path": str(corrupt), "hold_frames": 4}]}]},
+            tmp_path / "corrupt_out.mp4",
+            encoder="ffmpeg",
+        )
+
+    storyboard = {
+        "fps": 24,
+        "width": 321,  # odd -> normalized to 320 even
+        "shots": [
+            {
+                "id": "s1",
+                "chapter": "1A Glue",
+                "title": "1A. Apply spaced 2 mm dots",
+                "subtitle": "Keep dots centered on wall",
+                "accent": "#41f0dc",
+                "blend_frames": 1,
+                "zoom_start": 1.0,
+                "zoom_end": 1.04,
+                "frames": [
+                    {"path": f_land.name, "hold_frames": 7},
+                    {"path": f_port.name, "hold_frames": 7},
+                ],
+            },
+            {
+                "id": "s2",
+                "chapter": "1B Seat",
+                "title": "1B. Drop panel straight down",
+                "subtitle": "Press 20 s",
+                "accent": "#ff8f3a",
+                "blend_frames": 0,
+                "frames": [
+                    {"path": f_odd.name, "hold_frames": 5},
+                    {"path": f_jpg.name, "hold_frames": 6},
+                ],
+            },
+        ],
+    }
+    # Expected schedule: shot 1 = 7 + 1 + 7 = 15 frames; shot 2 = 5 + 6 = 11 frames; total = 26 frames
+    expected_frames = 26
+
+    def probe_video(mp4_path: Path) -> tuple[int, int, int]:
+        ffprobe_bin = shutil.which("ffprobe")
+        assert ffprobe_bin is not None
+        out = subprocess.check_output(
+            [
+                ffprobe_bin, "-v", "error", "-count_frames",
+                "-select_streams", "v:0",
+                "-show_entries", "stream=width,height,nb_read_frames",
+                "-of", "csv=p=0",
+                str(mp4_path),
+            ],
+            text=True,
+        ).strip()
+        w_s, h_s, n_s = out.split(",")
+        return int(w_s), int(h_s), int(n_s)
+
+    # 1. Pure-ffmpeg encoder + companion GIF
+    out_ff = tmp_path / "out_ffmpeg.mp4"
+    out_gif = tmp_path / "out_ffmpeg.gif"
+    res_ff = bambu_guide.build_stopmotion(
+        storyboard,
+        out_ff,
+        output_gif=out_gif,
+        encoder="ffmpeg",
+        base_dir=tmp_path,
+    )
+    assert res_ff["verdict"] == "OK"
+    assert res_ff["encoder"] == "ffmpeg-fallback"
+    assert res_ff["degraded"] == ["slider_zoom", "caption_bar"]
+    assert res_ff["frame_count"] == expected_frames
+    assert res_ff["unique_photos"] == 4
+    assert res_ff["width"] == 320
+    assert res_ff["height"] == 200
+    assert res_ff["chapters"][0]["frame"] == 0
+    assert res_ff["chapters"][0]["time"] == 0.0
+    assert res_ff["chapters"][1]["frame"] == 15
+    assert res_ff["chapters"][1]["time"] == round(15 / 24.0, 3)
+    assert b"ftyp" in out_ff.read_bytes()[:32]
+    gif_raw = out_gif.read_bytes()
+    assert gif_raw[:6] == b"GIF89a"
+    assert b"NETSCAPE2.0" in gif_raw
+    if shutil.which("ffprobe"):
+        pw, ph, pn = probe_video(out_ff)
+        assert (pw, ph, pn) == (320, 200, expected_frames)
+
+    # 2. Automatic fallback when PIL & uv are absent
+    orig_find = bambu_guide.importlib.util.find_spec
+    orig_which = bambu_guide.shutil.which
+    with monkeypatch.context() as mp:
+        mp.setattr(bambu_guide.importlib.util, "find_spec", lambda name, *a, **kw: None if name == "PIL" else orig_find(name, *a, **kw))
+        mp.setattr(bambu_guide.shutil, "which", lambda name, *a, **kw: None if name == "uv" else orig_which(name, *a, **kw))
+        out_auto = tmp_path / "out_auto_fb.mp4"
+        res_auto = bambu_guide.build_stopmotion(storyboard, out_auto, encoder="auto", base_dir=tmp_path)
+        assert res_auto["verdict"] == "OK"
+        assert res_auto["encoder"] == "ffmpeg-fallback"
+        assert res_auto["frame_count"] == expected_frames
+
+    # 2b. Automatic fallback when Pillow worker fails dependency init (exit 42 DEPENDENCY_ERROR)
+    orig_run = bambu_guide.subprocess.run
+    def fake_dep_err_run(cmd, *a, **kw):
+        if any("stopmotion_worker.py" in str(c) for c in cmd):
+            return subprocess.CompletedProcess(
+                cmd, 42, stdout='{"verdict": "DEPENDENCY_ERROR", "error": "broken PIL"}\n', stderr=""
+            )
+        return orig_run(cmd, *a, **kw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(bambu_guide.importlib.util, "find_spec", lambda name, *a, **kw: object() if name == "PIL" else orig_find(name, *a, **kw))
+        mp.setattr(bambu_guide.subprocess, "run", fake_dep_err_run)
+        out_dep_fb = tmp_path / "out_dep_fb.mp4"
+        res_dep_fb = bambu_guide.build_stopmotion(storyboard, out_dep_fb, encoder="auto", base_dir=tmp_path)
+        assert res_dep_fb["verdict"] == "OK"
+        assert res_dep_fb["encoder"] == "ffmpeg-fallback"
+        assert res_dep_fb["frame_count"] == expected_frames
+
+    # 3. Pillow encoder (with caption_bar=True and caption_bar=False) when PIL is available
+    if importlib.util.find_spec("PIL") is not None:
+        with pytest.raises(ValueError, match="Failed to decode image"):
+            bambu_guide.build_stopmotion(
+                {"shots": [{"frames": [{"path": str(corrupt), "hold_frames": 4}]}]},
+                tmp_path / "corrupt_pil.mp4",
+                encoder="pillow",
+            )
+        out_pil = tmp_path / "out_pillow.mp4"
+        res_pil = bambu_guide.build_stopmotion(
+            storyboard, out_pil, caption_bar=True, encoder="pillow", base_dir=tmp_path
+        )
+        assert res_pil["verdict"] == "OK"
+        assert res_pil["encoder"] == "pillow-ffmpeg"
+        assert res_pil["degraded"] == []
+        assert res_pil["width"] == 320
+        assert res_pil["height"] == 256  # 200 photo + 56 caption bar
+        assert res_pil["frame_count"] == expected_frames
+        assert res_pil["chapters"] == res_ff["chapters"]
+        if shutil.which("ffprobe"):
+            pw, ph, pn = probe_video(out_pil)
+            assert (pw, ph, pn) == (320, 256, expected_frames)
+
+        out_nobar = tmp_path / "out_pillow_nobar.mp4"
+        res_nobar = bambu_guide.build_stopmotion(
+            storyboard, out_nobar, caption_bar=False, encoder="pillow", base_dir=tmp_path
+        )
+        assert res_nobar["verdict"] == "OK"
+        assert res_nobar["height"] == 200
+        assert res_nobar["frame_count"] == expected_frames
+        if shutil.which("ffprobe"):
+            pw, ph, pn = probe_video(out_nobar)
+            assert (pw, ph, pn) == (320, 200, expected_frames)
+
+
+def test_guide_render_html_video_mode_mixed_tabs_and_xss(tmp_path: Path) -> None:
+    mp4 = tmp_path / "asm.mp4"
+    mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom")
+    webm = tmp_path / "clip.webm"
+    webm.write_bytes(b"\x1a\x45\xdf\xa3webm")
+    gif = tmp_path / "disc.gif"
+    gif.write_bytes(
+        b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
+    )
+
+    # 1. Top-level video mode with chapters, tips, XSS payloads, and invalid tone/accent sanitization
+    spec_vid = {
+        "title": "Doghouse <Stop-Motion>",
+        "subtitle": "24fps locked-camera build",
+        "video": str(mp4),
+        "do": "Apply spaced 2 mm dots.",
+        "avoid": "Never flood </script><img onerror=alert(1)> lines.",
+        "chapters": [
+            {
+                "time": 0.0,
+                "label": "1A Glue",
+                "title": "1A. </script> Dots",
+                "subtitle": "Centered on wall",
+                "accent": "red;background:url(evil)",
+            },
+            {
+                "time": 3.5,
+                "label": "1B Seat",
+                "title": "1B. Seat",
+                "subtitle": "Press 20s",
+                "accent": "#ff8f3a",
+            },
+        ],
+        "tips": [
+            {"title": "Spaced Dots", "body": "2 mm dots every 10 mm", "tone": "evil\" onclick=x"},
+            {"title": "Dry Puppy", "body": "Zero glue on flexi joints", "tone": "green"},
+        ],
+    }
+    out_vid = tmp_path / "video_guide.html"
+    res = bambu_guide.render_html_guide(spec_vid, out_vid, embed_base64=True)
+    assert res["verdict"] == "OK"
+    assert res["has_video"] is True
+    assert res["tab_count"] == 1
+    html_txt = out_vid.read_text(encoding="utf-8")
+    assert re.search(r"\b\d+(?:\.\d+)?vh\b", html_txt, re.I) is None
+    assert "height: 100%" not in html_txt.lower()
+    assert "background: transparent" in html_txt
+    assert "<video " in html_txt
+    assert "data:video/mp4;base64," in html_txt
+    assert 'data-rate="0.5"' in html_txt
+    assert 'data-rate="1.5"' in html_txt
+    assert 'id="chap-btns"' in html_txt
+    assert 'id="live-cap"' in html_txt
+    assert 'id="tips-box"' in html_txt
+    assert "Doghouse &lt;Stop-Motion&gt;" in html_txt
+    assert "</script><img" not in html_txt
+    assert "red;background:url(evil)" not in html_txt
+    assert "evil\\\" onclick=x" not in html_txt
+    assert '"accent":"#41f0dc"' in html_txt
+    assert '"tone":"cyan"' in html_txt
+
+    # 2. Mixed .webm video + .gif tabs with pause-on-switch logic
+    spec_mix = {
+        "title": "Mixed Guide",
+        "tabs": [
+            {"label": "1. Assemble", "video": str(webm), "do": "Seat straight down.", "avoid": "No twisting."},
+            {"label": "2. Disconnect", "gif": str(gif), "tone": "warn", "do": "Fold outward.", "avoid": "No prying."},
+        ],
+    }
+    out_mix = tmp_path / "mixed_guide.html"
+    res_mix = bambu_guide.render_html_guide(spec_mix, out_mix, embed_base64=True)
+    assert res_mix["tab_count"] == 2
+    assert res_mix["has_video"] is True
+    mix_txt = out_mix.read_text(encoding="utf-8")
+    assert "data:video/webm;base64," in mix_txt
+    assert "data:image/gif;base64," in mix_txt
+    assert 'data-gif="1"' in mix_txt
+    assert "el.pause()" in mix_txt
+
+    # 3. Invalid tab combinations raise ValueError
+    with pytest.raises(ValueError, match="both"):
+        bambu_guide.render_html_guide(
+            {"tabs": [{"label": "Bad", "gif": str(gif), "video": str(mp4)}]},
+            tmp_path / "bad1.html",
+        )
+    with pytest.raises(ValueError, match="exactly one"):
+        bambu_guide.render_html_guide(
+            {"tabs": [{"label": "Empty"}]},
+            tmp_path / "bad2.html",
+        )

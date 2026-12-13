@@ -119,37 +119,69 @@ Visually inspect both `$OUT_DIR/cad_turnaround.png` and `$OUT_DIR/plate_1.png` a
 
 Follow `references/troubleshooting.md` for AMS overloads (`0700-8006`/`8007`/`8010`), missed-RFID mapping, safe AMS 2 Pro spool swaps, hot-bed removal safety, tight flexi joints, and duplicate Bambu Studio cleanup. When the user asks how to remove standing supports, stabilizer fins, brims, or fused flexi joints, also run Section 9 (`guide`) to show the looping disconnect animation inline.
 
-## 9. `guide` — Post-print animated assembly and disconnect guides
+## 9. `guide` - Post-print animated assembly and disconnect guides
 
-1. Inspect the `.3mf` (passing `--manifest` whenever available):
+1. Inspect the `.3mf` (passing `--manifest` whenever available) and read `needs_guide`, `triggers`, `steps`, and `stopmotion_plan`:
    ```bash
    python3 "$SCRIPTS_ROOT/bambu_guide.py" inspect-steps \
      --input "$PACKED_3MF" \
      ${PLATE_MANIFEST:+--manifest "$PLATE_MANIFEST"}
    ```
-2. Preferred high-res studio GIF mode (when image generation and `ffmpeg` are available):
-   - Generate a clean dark-backdrop exploded-assembly and/or standing-support disconnect studio render using `studio_prompts.assembly` / `studio_prompts.disconnect` from `inspect-steps`.
-   - Animate each render into a 24fps looping HD GIF:
+2. Standard multi-part assembly mode (`stopmotion_plan.recommended_mode == "real_life_stopmotion_mp4"`, when image generation and `ffmpeg` are available):
+   - Use pure image generation + `ffmpeg` only (no paid video APIs, no Blender).
+   - Plan gravity-clamped tabletop orientations from `stopmotion_plan.orientation_guidance`: lay hollow shells flat on a solid back/side face (with any overhanging lip off a cutting mat edge), and prop angled gable/bevel slopes level (~43-45 deg) against a hardcover book so glued panels drop straight down with zero sliding.
+   - Follow `stopmotion_plan.glue_rules`: unless the manifest disables glue (`"glue": false`), show small spaced 2 mm gel CA dots every ~10 mm centered on narrow PLA rims (never continuous flood lines that squeeze out and leave white CA bloom on dark PLA), 2-3 pinhead micro-dots on visible peak seams, and zero glue on moving/flexi/snap-fit parts.
+   - Render CAD angle references with `bambu_cad_preview.py inspect`, then generate pixel-locked real-life studio photo waves (consistent workbench, daylight, camera angle, and props) following every entry in `stopmotion_plan.shot_template` (in order):
+     - Any `pause_insert` shots for mid-print `--pause-z` hardware drops (e.g. magnets or nuts) before bed removal
+     - `parts_flatlay` (1-2 locked frames showing every printed part in real AMS colors)
+     - Any `prep_disconnect` shots for tree supports, stabilizer fins, outer brims, or sacrificial bridges that must be removed cleanly before assembly
+     - Per glued assembly step: `glue_sweep` (4-6 locked frames showing dots appearing progressively) + `piece_drop` (4-5 locked frames: high entry, mid drop, 8 mm hover, 3 mm kiss, seated 20 s press)
+     - Physical `hand_transition` frames between tabletop orientations (lifting/tilting/standing upright)
+     - Any `flexi_loosen` shots plus `finished_hero`
+     - Keep parallel image-generation batches to 4-6 calls per wave to avoid transient API capacity spikes.
+   - Compile the storyboard JSON into a 24fps H.264 MP4 (and optional companion GIF for sharing/READMEs):
+     ```bash
+     python3 "$SCRIPTS_ROOT/bambu_guide.py" build-stopmotion \
+       --spec "$PPP_RUN_DIR/storyboard.json" \
+       --output "$PPP_RUN_DIR/assembly_guide.mp4" \
+       --out-gif "$PPP_RUN_DIR/assembly_guide.gif"
+     ```
+   - Feed the returned `chapters` and `stopmotion_plan.glue_rules.tips` into `guide_bundle.json` (with `"video": "$PPP_RUN_DIR/assembly_guide.mp4"`, or mixed `tabs[]` when also adding a dedicated companion disconnect GIF for `companion_disconnect_tab == true`) and wrap into T3-native HTML with `--embed-base64`:
+     ```bash
+     python3 "$SCRIPTS_ROOT/bambu_guide.py" render-html \
+       --spec "$PPP_RUN_DIR/guide_bundle.json" \
+       --out-html "$PPP_RUN_DIR/guide.html" \
+       --embed-base64
+     ```
+3. Single-image studio GIF mode (match `recommended_mode` to the exact `animate-studio --mode` preset):
+   - For pause-only hardware-insert prints (`recommended_mode == "exploded_studio_gif"`): generate the studio render from `studio_prompts.assembly` and animate with `--mode exploded-assembly`:
      ```bash
      python3 "$SCRIPTS_ROOT/bambu_guide.py" animate-studio \
        --image "$PPP_RUN_DIR/studio_exploded.jpg" \
        --mode exploded-assembly \
-       --output "$PPP_RUN_DIR/assembly_guide.gif"
+       --output "$PPP_RUN_DIR/pause_insert_guide.gif"
      ```
-   - Wrap the GIF(s) and DO / AVOID callouts into T3-native interactive HTML (explicitly calling out where small dots of gel CA super glue go on flat inlays/trim strips vs dry snap-fit parts like MX switches and keycap stems):
+   - For disconnect-only prints (`recommended_mode == "disconnect_studio_gif"`, covering supports, stabilizer fins, brims, flexi joints, or sacrificial bridges): generate the studio render from `studio_prompts.disconnect` and animate with `--mode disconnect-supports`:
+     ```bash
+     python3 "$SCRIPTS_ROOT/bambu_guide.py" animate-studio \
+       --image "$PPP_RUN_DIR/studio_disconnect.jpg" \
+       --mode disconnect-supports \
+       --output "$PPP_RUN_DIR/disconnect_guide.gif"
+     ```
+   - Wrap the GIF(s) and DO / AVOID callouts into T3-native interactive HTML:
      ```bash
      python3 "$SCRIPTS_ROOT/bambu_guide.py" render-html \
        --spec "$PPP_RUN_DIR/guide_bundle.json" \
        --out-html "$PPP_RUN_DIR/guide.html"
      ```
-3. Offline zero-dependency fallback (when image generation or `ffmpeg` is unavailable):
+4. Offline zero-dependency fallback (when image generation or `ffmpeg` is unavailable):
    ```bash
    python3 "$SCRIPTS_ROOT/bambu_guide.py" render-webgl \
      --input "$PACKED_3MF" \
      ${PLATE_MANIFEST:+--manifest "$PLATE_MANIFEST"} \
      --out-html "$PPP_RUN_DIR/guide.html"
    ```
-4. Display inline per `references/host-adapter.md`: call `html_preview({ path })` to verify layout and read `contentHeight`, then call `html_render({ path, title, height: contentHeight })` (or embed Markdown `![Guide](/abs/path/assembly_guide.gif)` on hosts without `html_render`).
+5. Display inline per `references/host-adapter.md`: call `html_preview({ path, width: 728 })` to verify layout and read `contentHeight`, then call `html_render({ path, title, height: min(2000, max(80, contentHeight + 10)) })`. If an embedded MP4 exceeds host HTML payload limits, link or open the standalone `.mp4` (and companion `.gif`) directly.
 
 ## 10. `hardware` - Local hardware drawer and build suggestions
 

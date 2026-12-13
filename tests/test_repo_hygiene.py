@@ -108,7 +108,12 @@ def test_install_sh_syntax() -> None:
 
 
 def test_readme_guide_gifs_valid_gif89a() -> None:
-    for name in ("boop-clicker-demo.gif", "bcst-assembly-guide.gif", "disconnect-supports-guide.gif"):
+    for name in (
+        "boop-clicker-demo.gif",
+        "doghouse-stopmotion-guide.gif",
+        "bcst-assembly-guide.gif",
+        "disconnect-supports-guide.gif",
+    ):
         p = REPO_ROOT / "assets" / name
         assert p.is_file(), f"Missing asset: {p}"
         raw = p.read_bytes()
