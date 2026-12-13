@@ -237,6 +237,13 @@ python3 "$SCRIPTS_ROOT/bambu_spools.py" sync-ams --live
 # View loaded AMS slots + on-shelf colors available for creative concepts
 python3 "$SCRIPTS_ROOT/bambu_spools.py" palette --live
 
-# Compute the minimum AMS swaps for a desired 4-color concept
+# Plan the minimum AMS swaps for a desired 4-color concept
 python3 "$SCRIPTS_ROOT/bambu_spools.py" plan-swaps --live --colors "Jade White,Red,Bambu Green,Pumpkin Orange"
+
+# Check which spools are running low/critical/unknown and generate a reorder list (defaults: <=200g low, <=100g critical)
+python3 "$SCRIPTS_ROOT/bambu_spools.py" low --live
+
+# Deduct filament usage manually or directly from a sliced .gcode.3mf (keeps non-RFID and shelf spool weights accurate)
+python3 "$SCRIPTS_ROOT/bambu_spools.py" log-usage --from-3mf "$SLICE_OUT_DIR/plate.gcode.3mf" --ams-status "$PPP_RUN_DIR/status.json"
+python3 "$SCRIPTS_ROOT/bambu_spools.py" log-usage --id 10501 --grams 48.5 --assume-full
 ```

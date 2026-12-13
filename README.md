@@ -140,6 +140,12 @@ python3 scripts/bambu_spools.py palette --live
 
 # Plan the minimum AMS swaps for a desired 4-color concept
 python3 scripts/bambu_spools.py plan-swaps --live --colors "Jade White,Red,Bambu Green,Pumpkin Orange"
+
+# Check low/critical/empty/unknown spools and print a deduplicated reorder list
+python3 scripts/bambu_spools.py low --live
+
+# Deduct filament usage from a sliced .gcode.3mf (or manually with --id + --grams)
+python3 scripts/bambu_spools.py log-usage --from-3mf out/slice/plate.gcode.3mf --ams-status out/status.json
 ```
 
 ## Requirements
