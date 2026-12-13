@@ -11,7 +11,7 @@ python3 "$SCRIPTS_ROOT/bambu_preflight.py" doctor
 ```
 
 - `verdict == "OK"` means `bambu` CLI, Bambu Studio CLI, and `cua-driver` are all present.
-- All core `bambu_*.py` scripts (`preflight`, `3mf_pack`, `cad_preview`, `slice_gate`, `measurements`, `fit_test`, `viewer`, `guide`, `hardware`, `printers`) run on pure Python 3.9+ stdlib with zero pip dependencies.
+- All core `bambu_*.py` scripts (`preflight`, `3mf_pack`, `cad_preview`, `slice_gate`, `measurements`, `fit_test`, `viewer`, `guide`, `hardware`, `spools`, `printers`) run on pure Python 3.9+ stdlib with zero pip dependencies.
 
 ## 2. `status` — Live printer and AMS discovery
 
@@ -33,10 +33,14 @@ Slots are numbered across every AMS unit (`A1`-`A4` = 1-4, `B1`-`B4` = 5-8). On 
 
 ## 3. `concept` — Filament-honest design visualization
 
-1. Run `status` first so you have the exact live hex palette from `ams_slots`.
-2. Check the user's local hardware drawer (`python3 "$SCRIPTS_ROOT/bambu_hardware.py" suggest --topic "<theme>"`) so you can proactively propose interactive upgrades (magnets, NFC tags, 608 bearings, LED pucks, MX clickers, bobble springs, pull-back motors) using parts they already own.
+1. Run `status` first (`> "$PPP_RUN_DIR/status.json"`) so you have the exact live hex palette from `ams_slots`, and check your full owned spool shelf (loaded + off-printer closet spools) via:
+   ```bash
+   python3 "$SCRIPTS_ROOT/bambu_spools.py" palette --ams-status "$PPP_RUN_DIR/status.json"
+   ```
+   Optionally sync newly loaded spools into your local shelf inventory with `bambu_spools.py sync-ams --ams-status "$PPP_RUN_DIR/status.json"`.
+2. Check the user's local hardware drawer (`python3 "$SCRIPTS_ROOT/bambu_hardware.py" suggest --topic "<theme>"`) so you can proactively propose interactive upgrades (magnets, NFC tags, 608 bearings, LED pucks, MX clickers, bobble springs, pull-back motors, wind-up walkers) using parts they already own.
 3. Read `references/design-and-cad-rules.md`.
-4. Generate 2–3 visual options restricted strictly to the loaded AMS hex colors (plus Beer-Lambert `0.08 mm` HueForge optical simulations for flat relief plaques).
+4. Generate 2-3 visual options restricted strictly to hex colors the user actually owns (loaded AMS slots first, plus optional 1-2 spool-swap options from `shelf_spools` accompanied by an explicit swap plan from `bambu_spools.py plan-swaps --ams-status "$PPP_RUN_DIR/status.json" --colors "<c1>,<c2>,<c3>,<c4>"`). Never silently use colors missing from both the AMS and shelf without flagging them.
 
 ## 4. `build` — HueForge oil painting or CAD/mesh authoring
 
@@ -210,4 +214,29 @@ python3 "$SCRIPTS_ROOT/bambu_hardware.py" cad-spec --id magnets_6x3
 
 # Suggest interactive builds matching a theme from parts already on hand
 python3 "$SCRIPTS_ROOT/bambu_hardware.py" suggest --topic "car"
+```
+
+## 11. `spools` - Local filament shelf inventory and swap planner
+
+Bambu Studio and Bambu Handy only see the spools currently loaded in your AMS; once you unload a spool onto a shelf, the official apps stop tracking it. Keep your personal spool stash at `${PPP_HOME:-$HOME/.panda-panda-panda}/spool_inventory.json` (out of git) so `concept` knows every color you own and can plan minimal 30-second AMS swaps.
+
+```bash
+set -euo pipefail
+SCRIPTS_ROOT="${PPP_SCRIPTS_DIR:-${PPP_HOME:-$HOME/.panda-panda-panda}/scripts}"
+
+# Browse built-in official Bambu filament codes and hex colors
+python3 "$SCRIPTS_ROOT/bambu_spools.py" catalog --search green
+
+# Add owned spools by official 5-digit Bambu code (auto-fills name, hex, material) or custom brand/hex
+python3 "$SCRIPTS_ROOT/bambu_spools.py" add --code 10501 --qty 1
+python3 "$SCRIPTS_ROOT/bambu_spools.py" add --id polymaker_olive --name "Olive Green" --hex "#556B2F" --material PLA --brand Polymaker
+
+# Auto-sync whatever spools are currently loaded in the AMS (preserving shelf spools)
+python3 "$SCRIPTS_ROOT/bambu_spools.py" sync-ams --live
+
+# View loaded AMS slots + on-shelf colors available for creative concepts
+python3 "$SCRIPTS_ROOT/bambu_spools.py" palette --live
+
+# Compute the minimum AMS swaps for a desired 4-color concept
+python3 "$SCRIPTS_ROOT/bambu_spools.py" plan-swaps --live --colors "Jade White,Red,Bambu Green,Pumpkin Orange"
 ```

@@ -27,10 +27,10 @@ AI-generated 3D prints fail in predictable ways: tiny figurines smear into confe
 Panda Panda Panda turns those failures into automated checks before filament leaves the spool:
 
 ```text
-1. Live AMS, drawer & dims   ->   2. Build (HueForge or CAD)
+1. Live AMS, spools & drawer ->   2. Build (HueForge or CAD)
    bambu_preflight.py                examples/ & cad_lib/
-   bambu_hardware.py                 bambu_fit_test.py
-   bambu_measurements.py
+   bambu_spools.py                   bambu_fit_test.py
+   bambu_hardware.py + measurements
             |                                 |
             v                                 v
 4. Send & animated guide     <-   3. Pack, lint, view & slice
@@ -121,6 +121,25 @@ python3 scripts/bambu_hardware.py suggest --topic cars
 python3 scripts/bambu_hardware.py mark-arrived --id pullback_motor_technic
 python3 scripts/bambu_hardware.py cad-spec --id pullback_motor_technic
 python3 scripts/bambu_hardware.py suggest --topic cars
+```
+
+### Filament spool shelf inventory
+
+Bambu Studio and Bambu Handy only know the 4 (or 8) spools currently seated in your AMS; once you unload a spool back to a shelf, the official apps stop tracking it. `bambu_spools.py` keeps your full owned filament stash locally in `~/.panda-panda-panda/spool_inventory.json` (never committed to git) with built-in official Bambu filament codes and hex values, live AMS sync, and a minimum-swap planner so creative concept ideation can use both loaded spools and spools waiting on your shelf.
+
+```bash
+# Add owned spools by Bambu 5-digit code (auto-fills color name, hex, material) or custom hex
+python3 scripts/bambu_spools.py add --code 10501 --qty 1
+python3 scripts/bambu_spools.py add --code 10301 --qty 1
+
+# Sync currently loaded AMS spools (captures RFID colors and remaining grams without erasing shelf spools)
+python3 scripts/bambu_spools.py sync-ams --live
+
+# See your full creative palette (loaded AMS slots + shelf spools ready for a 30-second swap)
+python3 scripts/bambu_spools.py palette --live
+
+# Plan the minimum AMS swaps for a desired 4-color concept
+python3 scripts/bambu_spools.py plan-swaps --live --colors "Jade White,Red,Bambu Green,Pumpkin Orange"
 ```
 
 ## Requirements
@@ -374,7 +393,7 @@ python3 scripts/bambu_guide.py render-webgl \
 
 ## Agent skill
 
-Running `./install.sh` installs the `panda-panda-panda` skill for Claude Code and Codex. It routes natural-language requests through ten verbs (`status`, `concept`, `build`, `pack`, `slice`, `print`, `guide`, `hardware`, `troubleshoot`, `doctor`), wires each step to the scripts in `scripts/`, checks your local hardware drawer during ideation and CAD authoring, displays animated assembly and disconnect guides automatically after prints with post-print steps, and includes physical recovery runbooks for AMS feeder overloads (`0700-8006`, `0700-8007`, `0700-8010`), 30-second AMS 2 Pro spool swaps, and tight print-in-place flexi joints.
+Running `./install.sh` installs the `panda-panda-panda` skill for Claude Code and Codex. It routes natural-language requests through eleven verbs (`status`, `concept`, `build`, `pack`, `slice`, `print`, `guide`, `hardware`, `spools`, `troubleshoot`, `doctor`), wires each step to the scripts in `scripts/`, checks both your local spool shelf and hardware drawer during ideation and CAD authoring, displays animated assembly and disconnect guides automatically after prints with post-print steps, and includes physical recovery runbooks for AMS feeder overloads (`0700-8006`, `0700-8007`, `0700-8010`), 30-second AMS 2 Pro spool swaps, and tight print-in-place flexi joints.
 
 ## Repository layout
 
@@ -403,6 +422,7 @@ panda-panda-panda/
 │   ├── bambu_viewer.py                         # offline localhost WebGL2 3D viewer (AMS colors, cut slider, finding pins)
 │   ├── bambu_guide.py                          # post-print stop-motion MP4, studio GIF, & inline HTML assembly/disconnect guides
 │   ├── bambu_hardware.py                       # maker hardware catalog, local drawer inventory, CAD pocket specs, build suggester
+│   ├── bambu_spools.py                         # filament spool catalog, local shelf inventory, live AMS sync, minimum-swap planner
 │   └── bambu_printers.py                       # printer profiles (P2S, H2D): plate, nozzle reach, presets, templates
 ├── tools/
 │   └── build_printer_template.py               # maintainer tool: regenerate a printer template from Bambu Studio presets
@@ -427,6 +447,7 @@ panda-panda-panda/
 │   └── mx_clicker_plaque_starter.py
 └── tests/
     ├── test_bambu_hardware.py
+    ├── test_bambu_spools.py
     ├── test_bambu_tools.py
     ├── test_cad_lib.py
     ├── test_h2d_printer.py

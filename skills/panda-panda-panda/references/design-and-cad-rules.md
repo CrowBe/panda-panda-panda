@@ -4,8 +4,8 @@ These rules encode physical 0.4 mm FDM nozzle limits, AMS color constraints, and
 
 ## 1. Filament-honest concept visualization
 
-- Query live loaded AMS slots first (`bambu_preflight.py status`) and map every visual region strictly to those exact hex colors.
-- Never show colors not loaded in the AMS unless the user explicitly asks to swap spools.
+- Query live loaded AMS slots (`bambu_preflight.py status`) and your off-printer spool shelf (`bambu_spools.py palette`) first, and map every visual region strictly to hex colors the user actually owns.
+- Prefer currently loaded AMS slots first; when proposing options that use owned shelf spools, include the exact swap plan from `bambu_spools.py plan-swaps`. Never silently render colors missing from both the AMS and the local spool shelf without flagging them.
 - Render realistic FDM aesthetics: matte PLA surfaces, visible horizontal layer lines, slight seam fillets, and grounded proportions - not glossy injection-molded renders.
 - Exception for thin backlit or flat multi-layer relief plaques (HueForge / color-blended slabs): when using 0.08 mm layer height with 4-slab vertical blends (for example White over Red -> pink/peach, White over Blue -> sky blue, Yellow over Red -> orange), explicitly state that the intermediate tones come from translucent 0.08 mm layer blending and enforce `alignedrectilinear` 100% infill in `pack`.
 
