@@ -1,0 +1,11 @@
+{
+  "files": [
+    {
+      "path": "README.md",
+      "scope": [
+        "scripts/bambu_*.py",
+        "skills/**"
+      ]
+    }
+  ]
+}
