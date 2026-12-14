@@ -66,6 +66,7 @@ These rules encode physical 0.4 mm FDM nozzle limits, AMS color constraints, and
 
 - **Strictly non-coplanar multi-body inlays:** When subtracting a multi-color inlay (badge, strap, lettering) or cutting a heightfield slab at `Z = z0`, oversize cutting envelopes by `+0.05..0.50 mm`, stagger inner shell depths between colors, and push 0-layer heightfield troughs below `z0` (e.g. `0.56 mm` for a `0.64 mm` slab floor) so zero `< 0.0001 mm` coplanar slivers trigger non-manifold edges.
 - **Rear hardware cavity collision checks:** When a clicker button sits high on a wall plaque, explicitly verify >= 3.5 mm solid wall between the top keyhole hanger (`Z = 0..5.8 mm`), the switch pin cavity (`16 x 16 mm`), and the outer edge.
+- **Multi-plate socket concentricity rule:** When authoring a variant HueForge tile intended for an existing frame, compare the new tile's button/cap coordinates `(cap_x_mm, cap_y_mm)` against the existing frame's switch/keycap socket. If `hypot(dx, dy) > 0.25 mm`, regenerate the frame socket concentrically for the new tile and verify the >= 3.5 mm minimum solid wall clearance to the rear keyhole hanger and outer edge.
 - **Design for glue-free dry-fit testing:** Size tile cutouts slightly wider than press-fit keycaps (`>= 0.60 mm` radial gap) so users can drop the art tile in dry, test the switch click, and lift the tile straight back out over the installed cap before gluing.
 
 ## 10. Honest preview calibration & mandatory multi-angle + cross-section CAD verification

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 import threading
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -1014,3 +1016,234 @@ def test_greptile_bay_intelligence_regressions(tmp_path: Path, capsys: pytest.Ca
     assert rc == 0
     assert rec7["dropout_counts_by_spool"]["bambu_10601"] == 2
     assert "bambu_10601" in rec7["flagged_suspect_low_ids"]
+
+
+def test_specialty_catalog_traits_and_unsynced_rfid_propagation(tmp_path: Path, capsys) -> None:
+    # Verify official Bambu Studio codes & hexes (PLA Glow, PLA Translucent, PLA Silk, PLA Silk+)
+    expected = {
+        "15500": ("PLA Glow", "#A1FFAC", ["glow", "abrasive"]),
+        "13612": ("PLA Translucent", "#009FA1", ["translucent"]),
+        "13211": ("PLA Translucent", "#F5B6CD", ["translucent"]),
+        "13301": ("PLA Translucent", "#F74E02", ["translucent"]),
+        "13510": ("PLA Translucent", "#96D8AF", ["translucent"]),
+        "13610": ("PLA Translucent", "#B8CDE9", ["translucent"]),
+        "13401": ("PLA Silk", "#E5B03D", ["silk"]),
+    }
+    for code, (mat, hx, traits) in expected.items():
+        rc, res = _run_cli(["catalog", "--search", code], capsys)
+        assert rc == 0
+        hits = [c for c in res["catalog"] if c["code"] == code]
+        assert len(hits) == 1
+        assert hits[0]["material"] == mat
+        assert hits[0]["hex"] == hx
+        assert hits[0]["traits"] == traits
+
+    # Unsynced live RFID PLA Glow slot propagates traits + abrasive material note in palette & plan-swaps
+    inv = tmp_path / "spools.json"
+    _run_cli(["add", "--file", str(inv), "--code", "10100", "--qty", "1"], capsys)
+    ams_file = tmp_path / "ams_glow.json"
+    ams_file.write_text(json.dumps({
+        "printer": {"model": "P2S", "state": "IDLE"},
+        "ams_slots": [
+            {"slot": 1, "label": "A1", "present": True, "hex": "#FFFFFF", "type": "PLA", "sub_brand": "PLA Basic", "rfid_verified": True, "remain_grams": 700.0, "remain_unknown": False},
+            {"slot": 2, "label": "A2", "present": True, "hex": "#A1FFAC", "type": "PLA", "sub_brand": "PLA Glow", "rfid_verified": True, "remain_grams": 900.0, "remain_unknown": False},
+        ],
+    }), encoding="utf-8")
+
+    rc, pal = _run_cli(["palette", "--file", str(inv), "--ams-status", str(ams_file)], capsys)
+    assert rc == 0
+    a2_slot = [s for s in pal["loaded_slots"] if s["label"] == "A2"][0]
+    assert "glow" in a2_slot["traits"] and "abrasive" in a2_slot["traits"]
+    assert any(n["code"] == "abrasive_filament_handling" for n in pal["material_notes"])
+
+    rc, plan = _run_cli(["plan-swaps", "--file", str(inv), "--ams-status", str(ams_file), "--colors", "Jade White,Glow Green"], capsys)
+    assert rc == 0
+    assert plan["ready_without_swaps"] is True
+    assert any(n["code"] == "abrasive_filament_handling" for n in plan["material_notes"])
+    assert any("abrasive" in k.get("traits", []) for k in plan["keep_slots"])
+
+
+def test_recommend_reorder_role_thresholds_and_bulk_bundle(tmp_path: Path, capsys) -> None:
+    inv = tmp_path / "reorder_inv.json"
+    # Workhorse Jade White at 225g -> above legacy 200g, MUST trigger workhorse 250g recommendation
+    _run_cli(["add", "--file", str(inv), "--code", "10100", "--qty", "1", "--remain-grams", "225"], capsys)
+    # Accent Red at 175g -> legacy low (<=200g), MUST NOT trigger required accent (<=150g) purchase
+    _run_cli(["add", "--file", str(inv), "--code", "10200", "--qty", "1", "--remain-grams", "175"], capsys)
+    # Critical Blue at 40g BUT already covered by an ordered spool -> excluded from ALL bundle tiers
+    _run_cli(["add", "--file", str(inv), "--code", "10601", "--qty", "1", "--remain-grams", "40"], capsys)
+    _run_cli(["add", "--file", str(inv), "--id", "bambu_10601_order_991_1", "--code", "10601", "--qty", "1", "--status", "ordered", "--arrives", "2026-12-20"], capsys)
+    # Unknown-weight Pumpkin Orange -> stays in verify_first, NEVER counted toward 4-roll bundle
+    _run_cli(["add", "--file", str(inv), "--code", "10301", "--qty", "1"], capsys)
+
+    rc, low_res = _run_cli(["low", "--file", str(inv)], capsys)
+    assert rc == 0
+    # Legacy low_spools still includes 175g Red
+    assert any(s["id"] == "bambu_10200" for s in low_res["low_spools"])
+
+    rc, rec = _run_cli(["recommend-reorder", "--file", str(inv)], capsys)
+    assert rc == 0
+    req_ids = [r["id"] for r in rec["required_reorders"]]
+    assert req_ids == ["bambu_10100"]  # 225g workhorse required; 175g accent NOT required; ordered Blue excluded
+    bundle_ids = [b["id"] for b in rec["bulk_bundle_suggestions"]]
+    assert "bambu_10100" in bundle_ids
+    assert "bambu_10200" in bundle_ids  # 175g single roll under 350g enters as topup
+    assert "bambu_10101" in bundle_ids  # missing core workhorse Black suggested as filler
+    assert "bambu_10601" not in bundle_ids  # ordered Blue excluded from all tiers
+    assert "bambu_10301" not in bundle_ids  # unknown weight stays in verify_first
+    assert any(v["id"] == "bambu_10301" and v["action"] == "weigh_or_eyeball" for v in rec["verify_first"])
+
+    # When > 4 required reorders exist, NEVER truncate required purchases to 4
+    inv5 = tmp_path / "reorder_five.json"
+    for code in ("10100", "10101", "10200", "10300", "10501"):
+        _run_cli(["add", "--file", str(inv5), "--code", code, "--qty", "1", "--remain-grams", "50"], capsys)
+    rc, rec5 = _run_cli(["recommend-reorder", "--file", str(inv5)], capsys)
+    assert rc == 0
+    assert len(rec5["required_reorders"]) == 5
+    assert rec5["bulk_bundle_roll_count"] == 5
+
+
+def test_log_usage_gcode_reconciliation_zero_slot_and_only_manual_slots(tmp_path: Path, capsys) -> None:
+    mm_per_g = 1000.0 / (3.141592653589793 * (1.75 / 2.0) ** 2 * 1.26)
+    gcode = "\n".join([
+        "; filament_density: 1.26,1.26,1.26",
+        "; filament_diameter: 1.75,1.75,1.75",
+        ";VT2 H-1",
+        "M83",
+        f"G1 X50 E{12.0 * mm_per_g:.4f}",
+        "M620 S0A",
+        "T0",
+        f"G1 X60 E{8.0 * mm_per_g:.4f}",
+        "M620 S255",
+    ])
+    # Slot 3 has used_g="0.00" in XML (promoted by G-code reconciliation) — must keep its #0A2989 hex & material!
+    slice_xml = """<config><plate>
+      <metadata key="index" value="1" />
+      <filament id="1" type="PLA" color="#FFFFFF" used_g="20.00" />
+      <filament id="3" type="PLA" color="#0A2989" used_g="0.00" />
+    </plate></config>"""
+    arch = tmp_path / "hueforge_tile.gcode.3mf"
+    with zipfile.ZipFile(arch, "w") as zf:
+        zf.writestr("Metadata/slice_info.config", slice_xml)
+        zf.writestr("Metadata/plate_1.gcode", gcode)
+
+    inv = tmp_path / "manual_inv.json"
+    _run_cli(["add", "--file", str(inv), "--code", "10100", "--qty", "1", "--remain-grams", "500"], capsys)
+    _run_cli(["add", "--file", str(inv), "--code", "10601", "--qty", "1", "--remain-grams", "100"], capsys)
+
+    # Slot 1 (White) is RFID-verified live; Slot 3 (Blue) is manual/non-RFID
+    ams_file = tmp_path / "ams_mixed.json"
+    ams_file.write_text(json.dumps({
+        "printer": {"model": "P2S", "state": "FINISH"},
+        "ams_slots": [
+            {"slot": 1, "label": "A1", "present": True, "hex": "#FFFFFF", "type": "PLA", "sub_brand": "PLA Basic", "rfid_verified": True, "remain_grams": 492.0, "remain_unknown": False},
+            {"slot": 3, "label": "A3", "present": True, "hex": "#0A2989", "type": "PLA", "sub_brand": "PLA Basic", "rfid_verified": False, "remain_grams": None, "remain_unknown": True},
+        ],
+    }), encoding="utf-8")
+
+    rc, res = _run_cli([
+        "log-usage",
+        "--file", str(inv),
+        "--from-3mf", str(arch),
+        "--ams-status", str(ams_file),
+        "--job-key", "job_tile_001",
+        "--only-manual-slots",
+    ], capsys)
+    assert rc == 0
+    assert res["gram_source"] == "gcode_reconciled"
+    # RFID Slot 1 skipped (no double deduction!), Manual Slot 3 deducted by reconciled 12.0g
+    assert len(res["deducted"]) == 1
+    assert res["deducted"][0]["spool_id"] == "bambu_10601"
+    assert abs(res["deducted"][0]["deducted_grams"] - 12.0) <= 0.05
+    assert abs(res["deducted"][0]["remain_grams"] - 88.0) <= 0.05
+    assert any(s["slot"] == 1 and s["reason"] == "rfid_tracked_slot" for s in res["skipped"])
+
+    # Re-running with same job_key is idempotent (logged_jobs recorded because only non-retryable RFID slot was skipped)
+    rc2, res2 = _run_cli([
+        "log-usage",
+        "--file", str(inv),
+        "--from-3mf", str(arch),
+        "--ams-status", str(ams_file),
+        "--job-key", "job_tile_001",
+        "--only-manual-slots",
+    ], capsys)
+    assert rc2 == 0
+    assert res2["already_logged"] is True
+
+    # Also verify reconcile-history --scan-3mf-dir uses G-code reconciled grams cleanly
+    inv_h = tmp_path / "hist_reconcile.json"
+    _run_cli(["add", "--file", str(inv_h), "--code", "10100", "--qty", "1", "--remain-grams", "500"], capsys)
+    _run_cli(["add", "--file", str(inv_h), "--code", "10601", "--qty", "1", "--remain-grams", "100"], capsys)
+    scan_dir = tmp_path / "scan_3mfs"
+    scan_dir.mkdir()
+    shutil.copyfile(arch, scan_dir / "hueforge_tile.gcode.3mf")
+    snaps = tmp_path / "snaps_job.json"
+    snaps.write_text(json.dumps({
+        "snapshots": [],
+        "jobs": [{"job_key": "hist_job_1", "name": "hueforge_tile", "outcome": "FINISH"}],
+    }), encoding="utf-8")
+    rc3, hres = _run_cli([
+        "reconcile-history",
+        "--file", str(inv_h),
+        "--snapshots-json", str(snaps),
+        "--scan-3mf-dir", str(scan_dir),
+        "--apply-usage",
+    ], capsys)
+    assert rc3 == 0
+    assert abs(hres["estimated_printed_grams_by_spool"]["bambu_10601"] - 12.0) <= 0.05
+    assert abs(hres["estimated_printed_grams_by_spool"]["bambu_10100"] - 8.0) <= 0.05
+
+
+def test_greptile_regressions_rfid_dropout_deduction_and_mixed_known_unknown_verify_first(tmp_path: Path, capsys) -> None:
+    # 1. --only-manual-slots must NOT deduct a spool whose saved remain_source == 'rfid' even after live bay loses RFID
+    inv = tmp_path / "rfid_drop_inv.json"
+    _run_cli(["add", "--file", str(inv), "--code", "10601", "--qty", "1"], capsys)
+    # First sync while RFID is healthy -> sets remain_grams=480, remain_source='rfid' + saves bay_state['A3']
+    ams_ok = tmp_path / "ams_ok.json"
+    ams_ok.write_text(json.dumps({
+        "printer": {"model": "P2S", "state": "IDLE"},
+        "ams_slots": [
+            {"slot": 3, "label": "A3", "present": True, "hex": "#0A2989", "type": "PLA", "sub_brand": "PLA Basic", "rfid_verified": True, "rfid_uuid": "UUID_BLUE_1", "remain_grams": 480.0, "remain_unknown": False},
+        ],
+    }), encoding="utf-8")
+    rc, _ = _run_cli(["sync-ams", "--file", str(inv), "--ams-status", str(ams_ok)], capsys)
+    assert rc == 0
+
+    # Bay A3 loses RFID reading -> recovered via bay_memory with rfid_verified=False
+    ams_lost = tmp_path / "ams_lost.json"
+    ams_lost.write_text(json.dumps({
+        "printer": {"model": "P2S", "state": "FINISH"},
+        "ams_slots": [
+            {"slot": 3, "label": "A3", "present": True, "hex": "#000000", "type": "", "state": 9, "rfid_verified": False, "needs_manual_assignment": True},
+        ],
+    }), encoding="utf-8")
+    arch = tmp_path / "job.gcode.3mf"
+    with zipfile.ZipFile(arch, "w") as zf:
+        zf.writestr("Metadata/slice_info.config", '<config><plate><metadata key="index" value="1" /><filament id="3" type="PLA" color="#0A2989" used_g="20.0" /></plate></config>')
+
+    rc, res = _run_cli([
+        "log-usage",
+        "--file", str(inv),
+        "--from-3mf", str(arch),
+        "--ams-status", str(ams_lost),
+        "--only-manual-slots",
+    ], capsys)
+    assert rc == 0
+    assert res["deducted"] == []
+    assert any(s["slot"] == 3 and s["reason"] == "rfid_tracked_spool" for s in res["skipped"])
+    saved = json.loads(inv.read_text(encoding="utf-8"))
+    assert saved["spools"][0]["remain_grams"] == 480.0
+
+    # 2. Group with known low weight (100g) + unknown backup record must appear in verify_first (not silently disappear)
+    inv_mix = tmp_path / "mixed_unknown.json"
+    _run_cli(["add", "--file", str(inv_mix), "--id", "white_known", "--code", "10100", "--qty", "1", "--remain-grams", "100"], capsys)
+    _run_cli(["add", "--file", str(inv_mix), "--id", "white_unknown", "--code", "10100", "--qty", "1"], capsys)
+    rc, rec = _run_cli(["recommend-reorder", "--file", str(inv_mix)], capsys)
+    assert rc == 0
+    assert rec["required_reorders"] == []
+    assert any(
+        v["id"] in ("white_known", "white_unknown")
+        and v["action"] == "weigh_or_eyeball"
+        and v["reason"] == "low_known_with_unknown_backup"
+        and v["total_remain_grams"] == 100.0
+        for v in rec["verify_first"]
+    )

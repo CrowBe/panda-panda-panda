@@ -104,20 +104,28 @@ Visually inspect both `$OUT_DIR/cad_turnaround.png` and `$OUT_DIR/plate_1.png` a
 
 ## 7. `print` — Clear-bed check, stealth single-instance send, and `RUNNING` confirmation
 
-1. Confirm live `state` is `IDLE` or `FINISH` via `bambu_preflight.py status`.
+1. Confirm live `state` is `IDLE` or `FINISH` via `bambu_preflight.py status`. If the previous job finished cleanly (`FINISH`), a verified completed-job identifier matches the exact sliced `.gcode.3mf`, and the send-time slot mapping is known, log manual-slot filament usage idempotently with `--only-manual-slots` so RFID slots are never double-deducted (never pass `--assume-full` automatically; skip if job identity, slot mapping, or starting weight is uncertain):
+   ```bash
+   python3 "$SCRIPTS_ROOT/bambu_spools.py" log-usage \
+     --from-3mf "$LAST_GCODE_3MF" \
+     --ams-status "$PPP_RUN_DIR/status.json" \
+     --slot-map "$SEND_SLOT_MAP" \
+     --job-key "$VERIFIED_JOB_KEY" \
+     --only-manual-slots
+   ```
 2. Open the verified `.3mf` silently: `open -g -a BambuStudio "$PACKED_3MF"`.
 3. Follow `references/host-adapter.md`:
-   - Inspect live bed camera on `Device` tab (confirm clear PEI sheet).
+   - Check the live bed camera on the `Device` tab autonomously first (confirming a visually clear, current `Live` frame rather than a stale `Non-live image` cache). Only ask the user if camera access is unavailable or the bed appears occupied.
    - If any required slot has `needs_manual_assignment: true`, widen window (`1580 x 900`) and assign `Bambu PLA Basic` + color in `Device` tab.
    - Click `Slice plate`, click `Print plate`, verify printer name and exact 1-to-1 AMS slot mapping in the Send dialog screenshot, then click `Send`.
 4. Confirm `state == "RUNNING"` and `print_error == 0` via `bambu_preflight.py status`.
-5. Automatically run the post-print animated guide check on the sent `.3mf` (passing `--manifest` whenever `PLATE_MANIFEST` is set):
+5. Automatically run the post-print animated guide check on the sent `.3mf` (passing `--manifest` whenever `PLATE_MANIFEST` is set, and supplying an assembly-level `--manifest` when the final plate of a multi-plate build is a single object joining parts printed on an earlier plate):
    ```bash
    python3 "$SCRIPTS_ROOT/bambu_guide.py" inspect-steps \
      --input "$PACKED_3MF" \
      ${PLATE_MANIFEST:+--manifest "$PLATE_MANIFEST"}
    ```
-   If `needs_guide == true` (multi-part assembly, tree supports, outer brim, standing stabilizer fins, `pause_z` inserts, or flexi joints), immediately execute Section 9 (`guide`) so the user sees the looping animated assembly/disconnect card inline right after the print starts.
+   If `needs_guide == true` (multi-part assembly, tree supports, outer brim, standing stabilizer fins, `pause_z` inserts, or flexi joints), immediately execute Section 9 (`guide`) before ending the turn so the user sees the looping animated assembly/disconnect card inline right after the print starts.
 
 ## 8. `troubleshoot` — Physical and slicer recovery
 
@@ -150,12 +158,13 @@ Follow `references/troubleshooting.md` for AMS overloads (`0700-8006`/`8007`/`80
        --output "$PPP_RUN_DIR/assembly_guide.mp4" \
        --out-gif "$PPP_RUN_DIR/assembly_guide.gif"
      ```
-   - Feed the returned `chapters` and `stopmotion_plan.glue_rules.tips` into `guide_bundle.json` (with `"video": "$PPP_RUN_DIR/assembly_guide.mp4"`, or mixed `tabs[]` when also adding a dedicated companion disconnect GIF for `companion_disconnect_tab == true`) and wrap into T3-native HTML with `--embed-base64`:
+   - Feed the returned `chapters` and `stopmotion_plan.glue_rules.tips` into `guide_bundle.json` (with `"video": "$PPP_RUN_DIR/assembly_guide.mp4"`, or mixed `tabs[]` when also adding a dedicated companion disconnect GIF for `companion_disconnect_tab == true`) and wrap into T3-native HTML with `--embed-base64` (defaults to `--max-embed-bytes 480000` so the complete UTF-8 HTML auto-fits inline caps without mutating the HD `.mp4` on disk; pass `--max-embed-bytes 0` to disable auto-transcoding):
      ```bash
      python3 "$SCRIPTS_ROOT/bambu_guide.py" render-html \
        --spec "$PPP_RUN_DIR/guide_bundle.json" \
        --out-html "$PPP_RUN_DIR/guide.html" \
-       --embed-base64
+       --embed-base64 \
+       --max-embed-bytes 480000
      ```
 3. Single-image studio GIF mode (match `recommended_mode` to the exact `animate-studio --mode` preset):
    - For pause-only hardware-insert prints (`recommended_mode == "exploded_studio_gif"`): generate the studio render from `studio_prompts.assembly` and animate with `--mode exploded-assembly`:
@@ -243,6 +252,9 @@ python3 "$SCRIPTS_ROOT/bambu_spools.py" plan-swaps --live --colors "Jade White,R
 # Check which spools are running low/critical/suspect-low/unknown and generate a reorder list (defaults: <=200g low, <=100g critical)
 python3 "$SCRIPTS_ROOT/bambu_spools.py" low --live
 
+# Get role-aware reorder guidance (workhorse 250g vs accent 150g) and 4-roll bulk bundle suggestions
+python3 "$SCRIPTS_ROOT/bambu_spools.py" recommend-reorder --live
+
 # Surface severity-ordered reorder, RFID/roller-dropout, bay-mismatch, and delivery-due alerts (add --notify for macOS notification)
 python3 "$SCRIPTS_ROOT/bambu_spools.py" alerts --live
 
@@ -252,7 +264,18 @@ python3 "$SCRIPTS_ROOT/bambu_spools.py" pin-slot --slot A4 --id 10301 --notes "T
 # Scan Bambu LAN snapshot history for RFID UUIDs, repeated roller dropouts, and suspect-low spools (optionally correlate sliced .3mf files)
 python3 "$SCRIPTS_ROOT/bambu_spools.py" reconcile-history
 
-# Deduct filament usage manually or directly from a sliced .gcode.3mf (keeps non-RFID and shelf spool weights accurate; add --job-key for idempotency)
-python3 "$SCRIPTS_ROOT/bambu_spools.py" log-usage --from-3mf "$SLICE_OUT_DIR/plate.gcode.3mf" --ams-status "$PPP_RUN_DIR/status.json"
+# Deduct filament usage manually or directly from a sliced .gcode.3mf (keeps non-RFID and shelf spool weights accurate; add --only-manual-slots for automated post-finish logging)
+python3 "$SCRIPTS_ROOT/bambu_spools.py" log-usage --from-3mf "$SLICE_OUT_DIR/plate.gcode.3mf" --ams-status "$PPP_RUN_DIR/status.json" --only-manual-slots
 python3 "$SCRIPTS_ROOT/bambu_spools.py" log-usage --id 10501 --grams 48.5 --assume-full
+```
+
+Optional host mail-adapter order ingestion (read-only): when the host provides an email search tool and the user asks to sync filament orders, locate vendor order confirmations read-only, check `bambu_spools.py inventory` first so any order-line ID already marked `on_hand` is never reverted back to `ordered`, and add each new ordered line with a stable order-line ID (never date-only IDs, which collide on same-day purchases) so existing `on_hand` spools stay untouched while low-stock reorder alerts auto-clear:
+
+```bash
+python3 "$SCRIPTS_ROOT/bambu_spools.py" add \
+  --id "bambu_${CODE}_order_${ORDER_ID}_${LINE_NUM}" \
+  --code "$CODE" \
+  --qty "$QTY" \
+  --status ordered \
+  --arrives "$ETA_YYYY_MM_DD"
 ```

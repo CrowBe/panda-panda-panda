@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -27,7 +28,7 @@ DEFAULT_BAMBU_STUDIO_BIN = Path("/Applications/BambuStudio.app/Contents/MacOS/Ba
 BENIGN_SUCCESS_STRINGS = frozenset({"success", "success.", "ok", "ok."})
 
 
-def _extract_slice_info_metrics(exported_3mf: Path) -> Dict[str, Any]:
+def _extract_slice_info_metrics(exported_3mf: Path, plate_index: Optional[int] = None) -> Dict[str, Any]:
     """Parse prediction_seconds and weight_g from Metadata/slice_info.config inside a sliced .gcode.3mf."""
     if not exported_3mf.is_file():
         return {}
@@ -40,8 +41,9 @@ def _extract_slice_info_metrics(exported_3mf: Path) -> Dict[str, Any]:
         return {}
 
     metrics: Dict[str, Any] = {}
-    plate = root.find("plate")
-    if plate is None:
+    try:
+        plate, _ = bambu_preflight._select_plate_from_xml(root, plate_index=plate_index)
+    except ValueError:
         return metrics
     for meta in plate.findall("metadata"):
         key = meta.attrib.get("key")
@@ -189,18 +191,23 @@ def verify_cad_receipt(
     return blockers, warnings, info
 
 
-def extract_plate_preview(exported_3mf: Path, out_dir: Path) -> Tuple[Optional[Path], Optional[str]]:
-    """Extract Metadata/plate_1.png from a sliced .gcode.3mf archive, returning (path, error)."""
+def extract_plate_preview(
+    exported_3mf: Path,
+    out_dir: Path,
+    plate_index: int = 1,
+) -> Tuple[Optional[Path], Optional[str]]:
+    """Extract Metadata/plate_<plate_index>.png from a sliced .gcode.3mf archive, returning (path, error)."""
     if not exported_3mf.is_file():
         return None, f"Exported sliced archive missing at {exported_3mf}"
+    member = f"Metadata/plate_{plate_index}.png"
     try:
         with zipfile.ZipFile(exported_3mf, "r") as zf:
-            if "Metadata/plate_1.png" not in zf.namelist():
-                return None, f"Exported sliced archive {exported_3mf.name} is missing Metadata/plate_1.png"
-            data = zf.read("Metadata/plate_1.png")
+            if member not in zf.namelist():
+                return None, f"Exported sliced archive {exported_3mf.name} is missing {member}"
+            data = zf.read(member)
             if not data.startswith(b"\x89PNG\r\n\x1a\n"):
-                return None, f"Metadata/plate_1.png in {exported_3mf.name} is not a valid PNG"
-            dst = out_dir / "plate_1.png"
+                return None, f"{member} in {exported_3mf.name} is not a valid PNG"
+            dst = out_dir / f"plate_{plate_index}.png"
             dst.write_bytes(data)
             return dst, None
     except zipfile.BadZipFile:
@@ -223,6 +230,7 @@ def run_slice_gate(
     mock_result_json: Optional[Path] = None,
     verdict_out: Optional[Path] = None,
     timeout: int = 300,
+    plate_index: Optional[int] = None,
 ) -> Dict[str, Any]:
     if not input_path.is_file():
         raise FileNotFoundError(f"Input .3mf file not found: {input_path}")
@@ -260,10 +268,14 @@ def run_slice_gate(
         )
 
     # Clear stale preview/slice outputs only after verifying none alias the source input.
-    stale_preview = output_dir / "plate_1.png"
-    if stale_preview.exists() and stale_preview.resolve() != input_resolved:
-        stale_preview.unlink()
+    for stale_png in output_dir.glob("plate_*.png"):
+        if stale_png.is_file() and stale_png.resolve() != input_resolved:
+            stale_png.unlink()
+    slice_started_at: Optional[float] = None
     if mock_result_json is None:
+        for stale_gc in output_dir.glob("plate_*.gcode"):
+            if stale_gc.is_file() and stale_gc.resolve() != input_resolved:
+                stale_gc.unlink()
         for stale in (output_dir / "result.json", exported_3mf):
             if stale.exists() and stale.resolve() != input_resolved:
                 stale.unlink()
@@ -302,6 +314,7 @@ def run_slice_gate(
             ]
             # Safety guard: --export-3mf must strictly be a bare relative filename.
             assert "/" not in export_rel and "\\" not in export_rel
+            slice_started_at = time.time()
             proc = subprocess.run(
                 cli_command,
                 capture_output=True,
@@ -315,6 +328,7 @@ def run_slice_gate(
                 blockers.append(f"Bambu Studio CLI exited with code {proc.returncode}: {detail[:300]}")
             result_json_path = output_dir / "result.json"
 
+    resolved_plate = plate_index if plate_index is not None else 1
     slice_summary: Dict[str, Any] = {}
     if result_json_path.is_file():
         res_data = json.loads(result_json_path.read_text(encoding="utf-8"))
@@ -329,9 +343,13 @@ def run_slice_gate(
         if err_msg and not (rc_val == 0 and err_msg.lower() in BENIGN_SUCCESS_STRINGS):
             blockers.append(f"Bambu Studio emitted slice error: {err_msg}")
 
-        plates = res_data.get("sliced_plates") or []
-        plate0 = plates[0] if plates else {}
-        si_metrics = _extract_slice_info_metrics(exported_3mf)
+        plate0: Dict[str, Any] = {}
+        try:
+            plate0, resolved_plate = bambu_preflight._select_plate_from_json(res_data, plate_index=plate_index)
+        except ValueError as exc:
+            if res_data.get("sliced_plates"):
+                blockers.append(str(exc))
+        si_metrics = _extract_slice_info_metrics(exported_3mf, plate_index=resolved_plate)
         pred_sec = plate0.get("prediction")
         if pred_sec is None:
             pred_sec = si_metrics.get("prediction_seconds")
@@ -342,6 +360,7 @@ def run_slice_gate(
             "return_code": rc_val,
             "warning_message": warn_msg,
             "error_string": err_msg,
+            "plate_index": resolved_plate,
             "prediction_seconds": pred_sec,
             "weight_g": weight_val,
             "filaments": plate0.get("filaments") or [],
@@ -349,16 +368,57 @@ def run_slice_gate(
     elif mock_result_json is not None or cli_returncode == 0:
         blockers.append(f"Expected Bambu Studio result.json not found at {result_json_path}")
 
-    plate_preview, preview_err = extract_plate_preview(exported_3mf, output_dir)
+    # Only accept a loose sibling plate_<N>.gcode if it was produced by this live slice run
+    # (prevents stale leftover G-code files from contaminating reconciliation).
+    verified_sibling_gcode: Optional[Path] = None
+    if slice_started_at is not None:
+        cand_gcode = output_dir / f"plate_{resolved_plate}.gcode"
+        if cand_gcode.is_file():
+            try:
+                if cand_gcode.stat().st_mtime >= slice_started_at - 1.0:
+                    verified_sibling_gcode = cand_gcode
+            except OSError:
+                verified_sibling_gcode = None
+
+    reconciled_grams: Optional[bambu_preflight.ReconciledSlotGrams] = None
+    if result_json_path.is_file() and slice_summary.get("filaments"):
+        try:
+            reconciled_grams = bambu_preflight.extract_reconciled_slot_grams(
+                result_json_path,
+                gcode_3mf=exported_3mf if exported_3mf.is_file() else None,
+                plate_index=resolved_plate,
+                sibling_gcode=verified_sibling_gcode,
+            )
+            slice_summary["gram_source"] = reconciled_grams.source
+            slice_summary["reconciled_filament_grams"] = {str(k): v for k, v in reconciled_grams.grams.items()}
+            if reconciled_grams.gcode_grams:
+                slice_summary["gcode_filament_grams"] = {str(k): v for k, v in reconciled_grams.gcode_grams.items()}
+            warnings.extend(reconciled_grams.warnings)
+        except Exception:
+            reconciled_grams = None
+
+    plate_preview, preview_err = extract_plate_preview(exported_3mf, output_dir, plate_index=resolved_plate)
     if preview_err:
         blockers.append(preview_err)
 
     runway_report: Optional[Dict[str, Any]] = None
     if (check_runway or status_file) and result_json_path.is_file():
         try:
-            required_g = bambu_preflight.extract_required_grams(result_json_path)
-            packed_printer, packed_nozzles = bambu_preflight.plate_nozzle_info(input_path)
-            sliced_printer, sliced_nozzles = bambu_preflight.plate_nozzle_info(exported_3mf)
+            if reconciled_grams is None:
+                reconciled_grams = bambu_preflight.extract_reconciled_slot_grams(
+                    result_json_path,
+                    gcode_3mf=exported_3mf if exported_3mf.is_file() else None,
+                    plate_index=resolved_plate,
+                    sibling_gcode=verified_sibling_gcode,
+                )
+                slice_summary["gram_source"] = reconciled_grams.source
+                slice_summary["reconciled_filament_grams"] = {str(k): v for k, v in reconciled_grams.grams.items()}
+                if reconciled_grams.gcode_grams:
+                    slice_summary["gcode_filament_grams"] = {str(k): v for k, v in reconciled_grams.gcode_grams.items()}
+                warnings.extend(reconciled_grams.warnings)
+            required_g = reconciled_grams.grams
+            packed_printer, packed_nozzles = bambu_preflight.plate_nozzle_info(input_path, plate_index=resolved_plate)
+            sliced_printer, sliced_nozzles = bambu_preflight.plate_nozzle_info(exported_3mf, plate_index=resolved_plate)
             status = bambu_preflight.fetch_status(
                 printer=sliced_printer or packed_printer,
                 cli_override=bambu_cli,
@@ -426,6 +486,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_slice.add_argument("--mock-result-json", default=None, help="Pre-generated Bambu Studio result.json for offline CI/testing.")
     p_slice.add_argument("--verdict-out", default=None, help="Explicit output path for slice-gate-verdict.json.")
     p_slice.add_argument("--timeout", type=int, default=300, help="Subprocess timeout in seconds (default 300).")
+    p_slice.add_argument("--plate", type=int, default=None, help="Explicit 1-based plate index (required for multi-plate archives).")
 
     args = parser.parse_args(argv)
     try:
@@ -446,6 +507,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 mock_result_json=Path(args.mock_result_json) if args.mock_result_json else None,
                 verdict_out=Path(args.verdict_out) if args.verdict_out else None,
                 timeout=args.timeout,
+                plate_index=args.plate,
             )
             print(json.dumps(report, indent=2))
             return 0 if report["verdict"] == "PROCEED" else 2

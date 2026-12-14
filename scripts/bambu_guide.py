@@ -41,6 +41,14 @@ DEFAULT_SLOT_COLORS: List[Tuple[int, int, int]] = [
     (18, 58, 168),    # A3 Blue
     (255, 112, 26),   # A4 Orange
 ]
+DEFAULT_MAX_EMBED_BYTES = 480000
+INLINE_VIDEO_LADDER: Tuple[Tuple[int, int], ...] = (
+    (640, 26),
+    (600, 28),
+    (560, 30),
+    (480, 32),
+)
+INLINE_TRANSCODE_TIMEOUT_S = 60
 
 
 def _hex_to_rgb(hx: str, fallback: Tuple[int, int, int] = (140, 155, 180)) -> Tuple[int, int, int]:
@@ -565,17 +573,73 @@ def _normalize_tips(raw_tips: Any) -> List[Dict[str, str]]:
     return out
 
 
+def _transcode_video_for_inline(
+    src_path: Path,
+    dst_path: Path,
+    ffmpeg_bin: str,
+    width: int,
+    crf: int,
+    timeout_s: int = INLINE_TRANSCODE_TIMEOUT_S,
+) -> Optional[str]:
+    """Transcode a video into a smaller H.264 MP4 for inline base64 HTML embedding."""
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(src_path),
+        "-vf",
+        f"scale='trunc(min(iw,{int(width)})/2)*2':-2",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-crf",
+        str(int(crf)),
+        "-preset",
+        "medium",
+        "-movflags",
+        "+faststart",
+        "-an",
+        str(dst_path),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, check=False)
+    except subprocess.TimeoutExpired:
+        return f"ffmpeg timed out after {timeout_s}s transcoding {src_path.name} ({width}px CRF {crf})"
+    except OSError as exc:
+        return f"ffmpeg failed to start for {src_path.name}: {exc}"
+    if proc.returncode != 0 or not dst_path.is_file() or dst_path.stat().st_size <= 0:
+        detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+        return f"ffmpeg transcode failed for {src_path.name} ({width}px CRF {crf}): {detail[:200]}"
+    return None
+
+
 def render_html_guide(
     spec: Dict[str, Any],
     out_html: Path,
     embed_base64: bool = False,
+    max_embed_bytes: Optional[int] = None,
+    ffmpeg_override: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Generate a T3-native interactive HTML guide embedding looping GIFs and/or MP4/WebM videos."""
+    """Generate a T3-native interactive HTML guide embedding looping GIFs and/or MP4/WebM videos.
+
+    When embed_base64=True and max_embed_bytes > 0 (default 480000; <= 0 disables), budgets the
+    complete UTF-8 HTML document across all tabs and auto-transcodes unique embedded videos into
+    a temporary directory without modifying the original files on disk.
+    """
     tabs = _normalize_guide_tabs(spec)
     top_tips = _normalize_tips(spec.get("tips"))
+    effective_max_bytes = (
+        DEFAULT_MAX_EMBED_BYTES if (embed_base64 and max_embed_bytes is None) else int(max_embed_bytes or 0)
+    )
+    if effective_max_bytes < 0:
+        effective_max_bytes = 0
 
+    tab_entries: List[Dict[str, Any]] = []
     resolved_tabs: List[Dict[str, Any]] = []
-    media_tags: List[str] = []
     btn_tags: List[str] = []
     has_any_video = False
 
@@ -597,12 +661,6 @@ def render_html_guide(
             raise FileNotFoundError(f"{kind_lbl} not found for tab {idx} ({label!r}): {media_path}")
 
         mime = _media_mime_for_path(media_path, is_video=is_video)
-        if embed_base64:
-            b64 = base64.b64encode(media_path.read_bytes()).decode("ascii")
-            src_val = f"data:{mime};base64,{b64}"
-        else:
-            src_val = str(media_path)
-
         tone = str(tab.get("tone") or "primary").strip().lower()
         warn_cls = " warn" if tone in ("warn", "warning", "disconnect") else ""
         active_cls = " active" if idx == 0 else ""
@@ -614,18 +672,15 @@ def render_html_guide(
         alt_text = str(tab.get("alt") or label)
         if is_video:
             has_any_video = True
-            media_tags.append(
-                f'      <video class="{active_cls.strip()}" data-media="{idx}" data-video="{idx}" '
-                f'autoplay loop muted playsinline controls aria-label="{html_lib.escape(alt_text, quote=True)}">'
-                f'<source src="{html_lib.escape(src_val, quote=True)}" type="{html_lib.escape(mime, quote=True)}" />'
-                f'</video>'
-            )
-        else:
-            media_tags.append(
-                f'      <img class="{active_cls.strip()}" data-media="{idx}" data-gif="{idx}" '
-                f'src="{html_lib.escape(src_val, quote=True)}" '
-                f'alt="{html_lib.escape(alt_text, quote=True)}" />'
-            )
+
+        tab_entries.append({
+            "idx": idx,
+            "is_video": is_video,
+            "media_path": media_path,
+            "mime": mime,
+            "active_cls": active_cls.strip(),
+            "alt_text": alt_text,
+        })
 
         tab_tips = _normalize_tips(tab.get("tips")) or top_tips
         resolved_tabs.append({
@@ -672,7 +727,54 @@ def render_html_guide(
             '    </div>\n'
         )
 
-    html_doc = f"""<!doctype html>
+    raw_media_cache: Dict[Path, bytes] = {}
+    if embed_base64:
+        for entry in tab_entries:
+            mp = entry["media_path"]
+            if mp not in raw_media_cache:
+                raw_media_cache[mp] = mp.read_bytes()
+
+    def _assemble_html(media_overrides: Dict[Path, Tuple[bytes, str]]) -> Tuple[bytes, int]:
+        media_tags: List[str] = []
+        total_media_bytes = 0
+        encoded_cache: Dict[Path, Tuple[str, str, int]] = {}
+        for entry in tab_entries:
+            idx = entry["idx"]
+            is_video = entry["is_video"]
+            mp = entry["media_path"]
+            active_cls = entry["active_cls"]
+            alt_text = entry["alt_text"]
+            if embed_base64:
+                if mp not in encoded_cache:
+                    if mp in media_overrides:
+                        mbytes, mmime = media_overrides[mp]
+                    else:
+                        mbytes, mmime = raw_media_cache[mp], entry["mime"]
+                    b64 = base64.b64encode(mbytes).decode("ascii")
+                    encoded_cache[mp] = (f"data:{mmime};base64,{b64}", mmime, len(mbytes))
+                src_val, mime, mlen = encoded_cache[mp]
+                total_media_bytes += mlen
+            else:
+                src_val = str(mp)
+                mime = entry["mime"]
+            if is_video:
+                media_tags.append(
+                    f'      <video class="{active_cls}" data-media="{idx}" data-video="{idx}" '
+                    f'autoplay loop muted playsinline controls aria-label="{html_lib.escape(alt_text, quote=True)}">'
+                    f'<source src="{html_lib.escape(src_val, quote=True)}" type="{html_lib.escape(mime, quote=True)}" />'
+                    f'</video>'
+                )
+            else:
+                media_tags.append(
+                    f'      <img class="{active_cls}" data-media="{idx}" data-gif="{idx}" '
+                    f'src="{html_lib.escape(src_val, quote=True)}" '
+                    f'alt="{html_lib.escape(alt_text, quote=True)}" />'
+                )
+
+        doc_str = html_prefix + "\n".join(media_tags) + html_suffix
+        return doc_str.encode("utf-8"), total_media_bytes
+
+    html_prefix = f"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -825,7 +927,8 @@ def render_html_guide(
 <div class="wrap">
 {header_html}{tabs_bar_html}  <div class="card">
     <div class="gif-stage">
-{chr(10).join(media_tags)}
+"""
+    html_suffix = f"""
     </div>
 {video_ui_html}    <div class="callouts" id="callouts-box">
       <div class="do-box"><span class="tag do">DO THIS</span><span id="do-txt"></span></div>
@@ -981,17 +1084,90 @@ selectTab(0);
 </body>
 </html>
 """
+    original_html_bytes, original_media_bytes = _assemble_html({})
+    best_bytes = original_html_bytes
+    best_media_bytes = original_media_bytes
+    inline_transcoded = False
+    warnings: List[str] = []
+
+    if embed_base64 and effective_max_bytes > 0 and len(best_bytes) > effective_max_bytes:
+        unique_videos = list(dict.fromkeys(e["media_path"] for e in tab_entries if e["is_video"]))
+        if not unique_videos:
+            warnings.append(
+                f"Embedded HTML ({len(best_bytes)} bytes) exceeds max_embed_bytes ({effective_max_bytes}), "
+                "and no video tabs are present to transcode."
+            )
+        else:
+            ffmpeg_bin = ffmpeg_override if ffmpeg_override is not None else shutil.which("ffmpeg")
+            if not ffmpeg_bin:
+                warnings.append(
+                    f"Embedded HTML ({len(best_bytes)} bytes) exceeds max_embed_bytes ({effective_max_bytes}), "
+                    "and ffmpeg was not found on PATH for auto-transcoding."
+                )
+            else:
+                with tempfile.TemporaryDirectory(prefix="bambu_guide_inline_") as tmp_dir:
+                    tmp_root = Path(tmp_dir)
+                    best_video_overrides: Dict[Path, Tuple[bytes, str]] = {}
+                    failed_paths: set[Path] = set()
+                    for rung_idx, (target_w, crf) in enumerate(INLINE_VIDEO_LADDER):
+                        rung_changed = False
+                        for v_idx, vpath in enumerate(unique_videos):
+                            if vpath in failed_paths:
+                                continue
+                            dst = tmp_root / f"v{v_idx}_r{rung_idx}.mp4"
+                            err = _transcode_video_for_inline(vpath, dst, ffmpeg_bin, target_w, crf)
+                            if err is not None:
+                                warnings.append(err)
+                                failed_paths.add(vpath)
+                                continue
+                            cand_vbytes = dst.read_bytes()
+                            cur_best_vbytes = (
+                                best_video_overrides[vpath][0]
+                                if vpath in best_video_overrides
+                                else raw_media_cache[vpath]
+                            )
+                            if len(cand_vbytes) < len(cur_best_vbytes):
+                                best_video_overrides[vpath] = (cand_vbytes, "video/mp4")
+                                rung_changed = True
+                        if rung_changed:
+                            cand_html_bytes, cand_media_bytes = _assemble_html(best_video_overrides)
+                            if len(cand_html_bytes) < len(best_bytes):
+                                best_bytes = cand_html_bytes
+                                best_media_bytes = cand_media_bytes
+                                inline_transcoded = True
+                            if len(best_bytes) <= effective_max_bytes:
+                                break
+                        if len(failed_paths) == len(unique_videos):
+                            break
+                if len(best_bytes) > effective_max_bytes:
+                    warnings.append(
+                        f"Embedded HTML ({len(best_bytes)} bytes) still exceeds max_embed_bytes "
+                        f"({effective_max_bytes}) after auto-transcoding; keeping smallest valid output."
+                    )
+
     out_path = Path(out_html).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(html_doc, encoding="utf-8")
-    return {
+    out_path.write_bytes(best_bytes)
+    final_size = out_path.stat().st_size
+    exceeds_cap = bool(embed_base64 and effective_max_bytes > 0 and final_size > effective_max_bytes)
+
+    res: Dict[str, Any] = {
         "verdict": "OK",
         "out_html": str(out_path),
         "tab_count": len(tabs),
         "has_video": has_any_video,
         "embed_base64": embed_base64,
-        "bytes": out_path.stat().st_size,
+        "bytes": final_size,
+        "inline_transcoded": inline_transcoded,
+        "max_embed_bytes": effective_max_bytes if embed_base64 else 0,
+        "exceeds_max_embed_bytes": exceeds_cap,
     }
+    if embed_base64:
+        res["original_media_bytes"] = original_media_bytes
+        res["embedded_media_bytes"] = best_media_bytes
+    if warnings:
+        res["warnings"] = warnings
+    return res
 
 
 def _cluster_reduce_mesh(
@@ -2488,6 +2664,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_html.add_argument("--spec", required=True, help="JSON guide bundle with title and video or tabs[].")
     p_html.add_argument("--out-html", required=True, help="Destination .html path.")
     p_html.add_argument("--embed-base64", action="store_true", help="Inline MP4/WebM/GIF media as base64 data URIs for standalone sharing.")
+    p_html.add_argument(
+        "--max-embed-bytes",
+        type=int,
+        default=None,
+        help=f"Maximum complete UTF-8 HTML byte budget when --embed-base64 is used (default {DEFAULT_MAX_EMBED_BYTES}; <= 0 disables auto-transcoding).",
+    )
 
     p_sm = sub.add_parser("build-stopmotion", help="Compile locked-camera real-life stop-motion photos into a 24fps H.264 MP4.")
     p_sm.add_argument("--spec", required=True, help="Storyboard JSON with shots[] and locked-camera frames[].")
@@ -2532,7 +2714,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
         if args.command == "render-html":
             spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
-            res = render_html_guide(spec, Path(args.out_html), embed_base64=bool(args.embed_base64))
+            res = render_html_guide(
+                spec,
+                Path(args.out_html),
+                embed_base64=bool(args.embed_base64),
+                max_embed_bytes=args.max_embed_bytes,
+            )
             print(json.dumps(res, indent=2))
             return 0
         if args.command == "build-stopmotion":

@@ -24,7 +24,13 @@ import xml.etree.ElementTree as ET
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+import bambu_preflight  # noqa: E402
 
 
 VALID_STATUSES = ("on_hand", "ordered", "empty")
@@ -33,6 +39,12 @@ SLOT_LABEL_RE = re.compile(r"^(?:[A-Z][1-9]\d*|HT-[A-Z])$")
 DEFAULT_SPOOL_WEIGHT_G = 1000.0
 DEFAULT_LOW_GRAMS = 200.0
 DEFAULT_CRITICAL_GRAMS = 100.0
+WORKHORSE_COLOR_FAMILIES = frozenset({"white", "black", "blue"})
+WORKHORSE_REORDER_GRAMS = 250.0
+ACCENT_REORDER_GRAMS = 150.0
+BULK_TOPUP_MAX_GRAMS = 350.0
+BULK_BUNDLE_TARGET_ROLLS = 4
+CORE_WORKHORSE_CATALOG_IDS = ("bambu_10101", "bambu_10100", "bambu_10601")
 SUSPECT_LOW_DROPOUT_THRESHOLD = 2
 ACTIVE_TRAY_STATES = {10, 11, 26, 27}
 AMS_HT_FIRST_ID = 128
@@ -407,6 +419,307 @@ SPOOL_CATALOG: Dict[str, Dict[str, Any]] = {
         "color_family": "black",
         "tags": ["black", "petg", "functional"],
     },
+    # PLA Glow (verified against Bambu Studio filaments_color_codes.json)
+    "bambu_15200": {
+        "id": "bambu_15200",
+        "code": "15200",
+        "brand": "Bambu Lab",
+        "material": "PLA Glow",
+        "name": "Glow Pink",
+        "hex": "#F17B8F",
+        "color_family": "pink",
+        "tags": ["glow", "pink", "luminous", "abrasive"],
+        "traits": ["glow", "abrasive"],
+    },
+    "bambu_15300": {
+        "id": "bambu_15300",
+        "code": "15300",
+        "brand": "Bambu Lab",
+        "material": "PLA Glow",
+        "name": "Glow Orange",
+        "hex": "#FF9D5B",
+        "color_family": "orange",
+        "tags": ["glow", "orange", "luminous", "abrasive"],
+        "traits": ["glow", "abrasive"],
+    },
+    "bambu_15400": {
+        "id": "bambu_15400",
+        "code": "15400",
+        "brand": "Bambu Lab",
+        "material": "PLA Glow",
+        "name": "Glow Yellow",
+        "hex": "#F8FF80",
+        "color_family": "yellow",
+        "tags": ["glow", "yellow", "luminous", "abrasive"],
+        "traits": ["glow", "abrasive"],
+    },
+    "bambu_15500": {
+        "id": "bambu_15500",
+        "code": "15500",
+        "brand": "Bambu Lab",
+        "material": "PLA Glow",
+        "name": "Glow Green",
+        "hex": "#A1FFAC",
+        "color_family": "green",
+        "tags": ["glow", "green", "luminous", "abrasive"],
+        "traits": ["glow", "abrasive"],
+    },
+    "bambu_15600": {
+        "id": "bambu_15600",
+        "code": "15600",
+        "brand": "Bambu Lab",
+        "material": "PLA Glow",
+        "name": "Glow Blue",
+        "hex": "#7AC0E9",
+        "color_family": "blue",
+        "tags": ["glow", "blue", "luminous", "abrasive"],
+        "traits": ["glow", "abrasive"],
+    },
+    # PLA Translucent (verified against Bambu Studio filaments_color_codes.json)
+    "bambu_13210": {
+        "id": "bambu_13210",
+        "code": "13210",
+        "brand": "Bambu Lab",
+        "material": "PLA Translucent",
+        "name": "Translucent Red",
+        "hex": "#B50011",
+        "color_family": "red",
+        "tags": ["translucent", "red", "lamp", "diffuser"],
+        "traits": ["translucent"],
+    },
+    "bambu_13211": {
+        "id": "bambu_13211",
+        "code": "13211",
+        "brand": "Bambu Lab",
+        "material": "PLA Translucent",
+        "name": "Cherry Pink",
+        "hex": "#F5B6CD",
+        "color_family": "pink",
+        "tags": ["translucent", "cherry", "pink", "lamp", "diffuser"],
+        "traits": ["translucent"],
+    },
+    "bambu_13301": {
+        "id": "bambu_13301",
+        "code": "13301",
+        "brand": "Bambu Lab",
+        "material": "PLA Translucent",
+        "name": "Translucent Orange",
+        "hex": "#F74E02",
+        "color_family": "orange",
+        "tags": ["translucent", "orange", "lamp", "diffuser"],
+        "traits": ["translucent"],
+    },
+    "bambu_13410": {
+        "id": "bambu_13410",
+        "code": "13410",
+        "brand": "Bambu Lab",
+        "material": "PLA Translucent",
+        "name": "Mellow Yellow",
+        "hex": "#F5DBAB",
+        "color_family": "yellow",
+        "tags": ["translucent", "mellow", "yellow", "lamp", "diffuser"],
+        "traits": ["translucent"],
+    },
+    "bambu_13510": {
+        "id": "bambu_13510",
+        "code": "13510",
+        "brand": "Bambu Lab",
+        "material": "PLA Translucent",
+        "name": "Light Jade",
+        "hex": "#96D8AF",
+        "color_family": "green",
+        "tags": ["translucent", "jade", "green", "lamp", "diffuser"],
+        "traits": ["translucent"],
+    },
+    "bambu_13610": {
+        "id": "bambu_13610",
+        "code": "13610",
+        "brand": "Bambu Lab",
+        "material": "PLA Translucent",
+        "name": "Ice Blue",
+        "hex": "#B8CDE9",
+        "color_family": "blue",
+        "tags": ["translucent", "ice", "blue", "lamp", "diffuser"],
+        "traits": ["translucent"],
+    },
+    "bambu_13611": {
+        "id": "bambu_13611",
+        "code": "13611",
+        "brand": "Bambu Lab",
+        "material": "PLA Translucent",
+        "name": "Translucent Blue",
+        "hex": "#0047BB",
+        "color_family": "blue",
+        "tags": ["translucent", "blue", "lamp", "diffuser"],
+        "traits": ["translucent"],
+    },
+    "bambu_13612": {
+        "id": "bambu_13612",
+        "code": "13612",
+        "brand": "Bambu Lab",
+        "material": "PLA Translucent",
+        "name": "Translucent Teal",
+        "hex": "#009FA1",
+        "color_family": "teal",
+        "tags": ["translucent", "teal", "cyan", "lamp", "diffuser"],
+        "traits": ["translucent"],
+    },
+    "bambu_13710": {
+        "id": "bambu_13710",
+        "code": "13710",
+        "brand": "Bambu Lab",
+        "material": "PLA Translucent",
+        "name": "Translucent Purple",
+        "hex": "#8344B0",
+        "color_family": "purple",
+        "tags": ["translucent", "purple", "lamp", "diffuser"],
+        "traits": ["translucent"],
+    },
+    "bambu_13711": {
+        "id": "bambu_13711",
+        "code": "13711",
+        "brand": "Bambu Lab",
+        "material": "PLA Translucent",
+        "name": "Lavender",
+        "hex": "#B8ACD6",
+        "color_family": "purple",
+        "tags": ["translucent", "lavender", "purple", "lamp", "diffuser"],
+        "traits": ["translucent"],
+    },
+    # PLA Silk (verified against Bambu Studio filaments_color_codes.json)
+    "bambu_13104": {
+        "id": "bambu_13104",
+        "code": "13104",
+        "brand": "Bambu Lab",
+        "material": "PLA Silk",
+        "name": "Silk Silver",
+        "hex": "#EAECEB",
+        "color_family": "gray",
+        "tags": ["silk", "silver", "metallic", "shiny"],
+        "traits": ["silk"],
+    },
+    "bambu_13105": {
+        "id": "bambu_13105",
+        "code": "13105",
+        "brand": "Bambu Lab",
+        "material": "PLA Silk",
+        "name": "Silk White",
+        "hex": "#FFFFFF",
+        "color_family": "white",
+        "tags": ["silk", "white", "shiny"],
+        "traits": ["silk"],
+    },
+    "bambu_13202": {
+        "id": "bambu_13202",
+        "code": "13202",
+        "brand": "Bambu Lab",
+        "material": "PLA Silk",
+        "name": "Silk Pink",
+        "hex": "#EEB1C1",
+        "color_family": "pink",
+        "tags": ["silk", "pink", "shiny"],
+        "traits": ["silk"],
+    },
+    "bambu_13300": {
+        "id": "bambu_13300",
+        "code": "13300",
+        "brand": "Bambu Lab",
+        "material": "PLA Silk",
+        "name": "Silk Copper",
+        "hex": "#5E4B3C",
+        "color_family": "brown",
+        "tags": ["silk", "copper", "metallic", "shiny"],
+        "traits": ["silk"],
+    },
+    "bambu_13401": {
+        "id": "bambu_13401",
+        "code": "13401",
+        "brand": "Bambu Lab",
+        "material": "PLA Silk",
+        "name": "Silk Gold",
+        "hex": "#E5B03D",
+        "color_family": "yellow",
+        "tags": ["silk", "gold", "metallic", "shiny"],
+        "traits": ["silk"],
+    },
+    "bambu_13502": {
+        "id": "bambu_13502",
+        "code": "13502",
+        "brand": "Bambu Lab",
+        "material": "PLA Silk",
+        "name": "Silk Green",
+        "hex": "#4CE4A0",
+        "color_family": "green",
+        "tags": ["silk", "green", "shiny"],
+        "traits": ["silk"],
+    },
+    "bambu_13601": {
+        "id": "bambu_13601",
+        "code": "13601",
+        "brand": "Bambu Lab",
+        "material": "PLA Silk",
+        "name": "Silk Blue",
+        "hex": "#147BD1",
+        "color_family": "blue",
+        "tags": ["silk", "blue", "shiny"],
+        "traits": ["silk"],
+    },
+    "bambu_13701": {
+        "id": "bambu_13701",
+        "code": "13701",
+        "brand": "Bambu Lab",
+        "material": "PLA Silk",
+        "name": "Silk Purple",
+        "hex": "#854CE4",
+        "color_family": "purple",
+        "tags": ["silk", "purple", "shiny"],
+        "traits": ["silk"],
+    },
+    # PLA Silk+ (verified against Bambu Studio filaments_color_codes.json)
+    "bambu_13109": {
+        "id": "bambu_13109",
+        "code": "13109",
+        "brand": "Bambu Lab",
+        "material": "PLA Silk+",
+        "name": "Silk+ Silver",
+        "hex": "#C8C8C8",
+        "color_family": "gray",
+        "tags": ["silk", "silk+", "silver", "metallic"],
+        "traits": ["silk"],
+    },
+    "bambu_13205": {
+        "id": "bambu_13205",
+        "code": "13205",
+        "brand": "Bambu Lab",
+        "material": "PLA Silk+",
+        "name": "Silk+ Candy Red",
+        "hex": "#D02727",
+        "color_family": "red",
+        "tags": ["silk", "silk+", "candy", "red"],
+        "traits": ["silk"],
+    },
+    "bambu_13405": {
+        "id": "bambu_13405",
+        "code": "13405",
+        "brand": "Bambu Lab",
+        "material": "PLA Silk+",
+        "name": "Silk+ Gold",
+        "hex": "#F4A925",
+        "color_family": "yellow",
+        "tags": ["silk", "silk+", "gold", "metallic"],
+        "traits": ["silk"],
+    },
+    "bambu_13604": {
+        "id": "bambu_13604",
+        "code": "13604",
+        "brand": "Bambu Lab",
+        "material": "PLA Silk+",
+        "name": "Silk+ Blue",
+        "hex": "#008BDA",
+        "color_family": "blue",
+        "tags": ["silk", "silk+", "blue"],
+        "traits": ["silk"],
+    },
 }
 
 
@@ -734,6 +1047,59 @@ def _apply_level_metrics(
     return out
 
 
+def _infer_traits(
+    material: str,
+    catalog_entry: Optional[Dict[str, Any]] = None,
+    explicit_traits: Optional[Sequence[str]] = None,
+) -> List[str]:
+    """Derive canonical material traits (glow, abrasive, translucent, silk) deterministically."""
+    out: List[str] = []
+
+    def _add(t: str) -> None:
+        tok = t.strip().lower()
+        if tok and tok not in out:
+            out.append(tok)
+
+    for t in explicit_traits or ():
+        _add(str(t))
+    if catalog_entry:
+        for t in catalog_entry.get("traits") or ():
+            _add(str(t))
+    mat_low = str(material or "").lower()
+    if "glow" in mat_low:
+        _add("glow")
+        _add("abrasive")
+    if "translucent" in mat_low:
+        _add("translucent")
+    if "silk" in mat_low:
+        _add("silk")
+    if re.search(r"\b(?:cf|gf)\b|carbon|glass[\s-]*fiber", mat_low):
+        _add("abrasive")
+    return out
+
+
+def _material_notes_for_items(items: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """Build informational nozzle/AMS handling notes for abrasive specialty spools."""
+    abrasive_names: List[str] = []
+    for item in items:
+        traits = item.get("traits") or _infer_traits(str(item.get("material") or ""))
+        if "abrasive" in traits:
+            lbl = str(item.get("name") or item.get("spool_id") or item.get("id") or item.get("material") or "abrasive spool")
+            if lbl not in abrasive_names:
+                abrasive_names.append(lbl)
+    if not abrasive_names:
+        return []
+    return [{
+        "code": "abrasive_filament_handling",
+        "severity": "info",
+        "spools": abrasive_names,
+        "message": (
+            f"Abrasive specialty filament selected ({', '.join(abrasive_names)}): "
+            "use a hardened steel nozzle and keep AMS swap count low to reduce PTFE/feeder wear."
+        ),
+    }]
+
+
 def _enrich_spool(
     raw: Dict[str, Any],
     today: Optional[datetime.date] = None,
@@ -764,6 +1130,7 @@ def _enrich_spool(
     if not out.get("hex"):
         raise SpoolError(f"Spool {raw['id']!r} is missing a valid #RRGGBB hex color.")
     out["hex"] = normalize_hex(out["hex"])
+    out["traits"] = _infer_traits(out["material"], cat, out.get("traits"))
     out.setdefault("qty", 1)
 
     raw_status = out.get("status")
@@ -1092,11 +1459,13 @@ def _resolve_ams_state(
                 slot_view["spool_id"] = matched["id"]
                 slot_view["name"] = matched["name"]
                 slot_view["brand"] = matched.get("brand")
+                slot_view["traits"] = list(matched.get("traits") or _infer_traits(slot_view.get("material", "")))
             else:
                 cat = _match_slot_to_catalog(bay)
                 slot_view["spool_id"] = None
                 slot_view["name"] = cat["name"] if cat else f"{bay['material']} ({bay['hex']})"
                 slot_view["brand"] = cat["brand"] if cat else None
+                slot_view["traits"] = _infer_traits(slot_view.get("material", ""), cat)
             loaded_out.append(slot_view)
             continue
 
@@ -1136,6 +1505,7 @@ def _resolve_ams_state(
                 "spool_id": pin_sp["id"],
                 "name": pin_sp["name"],
                 "brand": pin_sp.get("brand"),
+                "traits": list(pin_sp.get("traits") or _infer_traits(pin_sp.get("material", ""))),
             }
             _attach_spool(pin_sp, label, None, from_rfid=False)
             loaded_out.append(slot_view)
@@ -1176,6 +1546,7 @@ def _resolve_ams_state(
                     "spool_id": mem_sp["id"],
                     "name": mem_sp["name"],
                     "brand": mem_sp.get("brand"),
+                    "traits": list(mem_sp.get("traits") or _infer_traits(mem_sp.get("material", ""))),
                 }
                 _attach_spool(mem_sp, label, None, from_rfid=False)
                 loaded_out.append(slot_view)
@@ -1207,6 +1578,7 @@ def _resolve_ams_state(
             slot_view["spool_id"] = matched["id"]
             slot_view["name"] = matched["name"]
             slot_view["brand"] = matched.get("brand")
+            slot_view["traits"] = list(matched.get("traits") or _infer_traits(slot_view.get("material", "")))
             had_prior_rfid = bool(mem_matches_bay and bstate.get("rfid_uuid"))
             slot_view["resolution_source"] = "bay_memory" if mem_matches_bay else "manual_matched"
             diagnostics.append({
@@ -1226,6 +1598,7 @@ def _resolve_ams_state(
             slot_view["spool_id"] = None
             slot_view["name"] = cat["name"] if cat else f"{bay['material']} ({bay['hex']})"
             slot_view["brand"] = cat["brand"] if cat else None
+            slot_view["traits"] = _infer_traits(slot_view.get("material", ""), cat)
             slot_view["resolution_source"] = "unverified_manual"
             diagnostics.append({
                 "slot": label,
@@ -1265,7 +1638,11 @@ def _annotate_loaded_slots(
 
 
 def cmd_catalog(args: argparse.Namespace) -> Dict[str, Any]:
-    items = [copy.deepcopy(v) for v in SPOOL_CATALOG.values()]
+    items = []
+    for v in SPOOL_CATALOG.values():
+        it = copy.deepcopy(v)
+        it["traits"] = _infer_traits(it["material"], it, it.get("traits"))
+        items.append(it)
     if args.material:
         want = args.material.strip().lower()
         items = [it for it in items if want in it["material"].lower()]
@@ -1275,8 +1652,10 @@ def cmd_catalog(args: argparse.Namespace) -> Dict[str, Any]:
             it for it in items
             if q in it["name"].lower()
             or q in it["code"].lower()
+            or q in it["material"].lower()
             or q in it["color_family"].lower()
             or any(q in t.lower() for t in it["tags"])
+            or any(q in tr.lower() for tr in it["traits"])
         ]
     items.sort(key=lambda x: (x["material"], x["code"]))
     return {
@@ -1993,6 +2372,7 @@ def cmd_low(args: argparse.Namespace) -> Dict[str, Any]:
         reorder_list.append(entry)
 
     alerts = _build_alerts(enriched, reorder_list, bay_diagnostics)
+    reorder_recommendations = _build_reorder_recommendations(groups, suspect_low_ids)
     return {
         "verdict": "OK",
         "inventory_path": str(inv_path),
@@ -2005,6 +2385,7 @@ def cmd_low(args: argparse.Namespace) -> Dict[str, Any]:
             "ok": len(healthy_list),
             "unknown": len(unknown_list),
             "reorder_needed": len(reorder_list),
+            "recommended_reorders": len(reorder_recommendations["required_reorders"]),
             "alerts": len(alerts),
             "unassigned_ams_slots": len(unassigned_slots),
         },
@@ -2014,6 +2395,7 @@ def cmd_low(args: argparse.Namespace) -> Dict[str, Any]:
         "unknown_spools": [brief(sp) for sp in unknown_list],
         "healthy_spools": [brief(sp) for sp in healthy_list],
         "reorder_list": reorder_list,
+        "reorder_recommendations": reorder_recommendations,
         "alerts": alerts,
         "already_ordered_low_ids": already_ordered_low_ids,
         "replenished_low_ids": replenished_low_ids,
@@ -2022,8 +2404,208 @@ def cmd_low(args: argparse.Namespace) -> Dict[str, Any]:
     }
 
 
-def _extract_3mf_slot_usage(sliced_3mf: Path) -> List[Dict[str, Any]]:
-    """Extract per-slot filament grams, color hex, and material from a sliced .gcode.3mf."""
+def _build_reorder_recommendations(
+    groups: Mapping[Tuple[str, str], List[Dict[str, Any]]],
+    suspect_low_ids: set[str],
+) -> Dict[str, Any]:
+    """Compute role-aware reorder recommendations (workhorse 250g vs accent 150g) and 4-roll bulk bundle."""
+    required_reorders: List[Dict[str, Any]] = []
+    topup_candidates: List[Dict[str, Any]] = []
+    verify_first: List[Dict[str, Any]] = []
+    covered_catalog_ids: set[str] = set()
+    covered_group_keys: set[Tuple[str, str]] = set()
+    included_catalog_ids: set[str] = set()
+
+    for gkey, members in sorted(groups.items(), key=lambda kv: kv[0]):
+        on_hand_members = [m for m in members if m["status"] == "on_hand"]
+        non_ordered_members = [m for m in members if m["status"] != "ordered"]
+        has_ordered = any(m["status"] == "ordered" for m in members)
+        rep = on_hand_members[0] if on_hand_members else members[0]
+
+        cat_id = rep.get("catalog_id") or (f"bambu_{rep['code']}" if rep.get("code") else None)
+        if has_ordered:
+            covered_group_keys.add(gkey)
+            if cat_id:
+                covered_catalog_ids.add(cat_id)
+            continue
+
+        total_qty = sum(int(m["qty"]) for m in non_ordered_members)
+        has_suspect_low = any(m["id"] in suspect_low_ids for m in on_hand_members)
+
+        known_total = 0.0
+        for m in non_ordered_members:
+            if m["id"] in suspect_low_ids:
+                sw = float(m.get("spool_weight_g") or DEFAULT_SPOOL_WEIGHT_G)
+                known_total += max(0, int(m["qty"]) - 1) * sw
+            elif m["total_remain_grams"] is not None:
+                known_total += float(m["total_remain_grams"])
+        known_total = round(known_total, 1)
+
+        has_unflagged_unknown_on_hand = any(
+            m["total_remain_grams"] is None and m["id"] not in suspect_low_ids for m in on_hand_members
+        )
+        has_backup_spool = any(
+            m["id"] in suspect_low_ids and int(m["qty"]) > 1 for m in on_hand_members
+        )
+
+        role = "workhorse" if str(rep.get("color_family") or "").lower() in WORKHORSE_COLOR_FAMILIES else "accent"
+        role_threshold = WORKHORSE_REORDER_GRAMS if role == "workhorse" else ACCENT_REORDER_GRAMS
+
+        base_item = {
+            "id": rep["id"],
+            "code": rep.get("code"),
+            "catalog_id": cat_id,
+            "name": rep["name"],
+            "hex": rep["hex"],
+            "material": rep["material"],
+            "color_family": rep.get("color_family"),
+            "role": role,
+            "recommended_reorder_grams": role_threshold,
+            "qty": total_qty,
+            "loaded_in_slots": sorted({s for m in members for s in (m.get("loaded_in_slots") or [])}),
+            "total_remain_grams": None if (has_suspect_low and known_total == 0.0) or (has_unflagged_unknown_on_hand and known_total == 0.0) else known_total,
+            "suspect_low": has_suspect_low,
+            "traits": list(rep.get("traits") or []),
+        }
+        if len(non_ordered_members) > 1:
+            base_item["grouped_spool_ids"] = [m["id"] for m in non_ordered_members]
+
+        if has_backup_spool:
+            covered_group_keys.add(gkey)
+            if cat_id:
+                covered_catalog_ids.add(cat_id)
+            continue
+
+        if has_suspect_low and not has_unflagged_unknown_on_hand and known_total <= role_threshold:
+            item = dict(base_item, priority="required", reason="suspect_low_rfid_dropouts")
+            required_reorders.append(item)
+            if cat_id:
+                included_catalog_ids.add(cat_id)
+            continue
+
+        if not on_hand_members:
+            item = dict(base_item, priority="required", reason="empty", total_remain_grams=0.0)
+            required_reorders.append(item)
+            if cat_id:
+                included_catalog_ids.add(cat_id)
+            continue
+
+        if has_unflagged_unknown_on_hand and known_total <= role_threshold:
+            verify_reason = "unknown_remaining_weight" if known_total == 0.0 else "low_known_with_unknown_backup"
+            verify_first.append(
+                dict(
+                    base_item,
+                    action="weigh_or_eyeball",
+                    reason=verify_reason,
+                )
+            )
+            if cat_id:
+                covered_catalog_ids.add(cat_id)
+            continue
+
+        if not has_unflagged_unknown_on_hand and known_total <= role_threshold:
+            reason = "below_workhorse_threshold" if role == "workhorse" else "below_accent_threshold"
+            item = dict(base_item, priority="required", reason=reason)
+            required_reorders.append(item)
+            if cat_id:
+                included_catalog_ids.add(cat_id)
+            continue
+
+        if cat_id and (total_qty > 1 or known_total > BULK_TOPUP_MAX_GRAMS or has_unflagged_unknown_on_hand):
+            covered_catalog_ids.add(cat_id)
+
+        if not has_unflagged_unknown_on_hand and total_qty <= 1 and known_total <= BULK_TOPUP_MAX_GRAMS:
+            topup_candidates.append(
+                dict(base_item, priority="topup", reason="low_single_roll_under_350g")
+            )
+
+    required_reorders.sort(
+        key=lambda x: (
+            0 if x["reason"] == "empty" else (1 if x["reason"] == "suspect_low_rfid_dropouts" else 2),
+            x["total_remain_grams"] if x["total_remain_grams"] is not None else -1.0,
+            x["id"],
+        )
+    )
+    topup_candidates.sort(
+        key=lambda x: (x["total_remain_grams"] if x["total_remain_grams"] is not None else 999999.0, x["id"])
+    )
+    verify_first.sort(key=lambda x: x["id"])
+
+    # Preserve ALL required reorders (never truncate > 4). Only top up to 4 rolls when at least 1 reorder is required.
+    bulk_bundle: List[Dict[str, Any]] = list(required_reorders)
+    if required_reorders and len(bulk_bundle) < BULK_BUNDLE_TARGET_ROLLS:
+        for cand in topup_candidates:
+            if len(bulk_bundle) >= BULK_BUNDLE_TARGET_ROLLS:
+                break
+            bulk_bundle.append(cand)
+            if cand.get("catalog_id"):
+                included_catalog_ids.add(cand["catalog_id"])
+    if required_reorders and len(bulk_bundle) < BULK_BUNDLE_TARGET_ROLLS:
+        for core_id in CORE_WORKHORSE_CATALOG_IDS:
+            if len(bulk_bundle) >= BULK_BUNDLE_TARGET_ROLLS:
+                break
+            if core_id in covered_catalog_ids or core_id in included_catalog_ids:
+                continue
+            cat = SPOOL_CATALOG.get(core_id)
+            if not cat:
+                continue
+            bulk_bundle.append({
+                "id": cat["id"],
+                "code": cat["code"],
+                "catalog_id": cat["id"],
+                "name": cat["name"],
+                "hex": cat["hex"],
+                "material": cat["material"],
+                "color_family": cat["color_family"],
+                "role": "workhorse",
+                "recommended_reorder_grams": WORKHORSE_REORDER_GRAMS,
+                "qty": 0,
+                "loaded_in_slots": [],
+                "total_remain_grams": 0.0,
+                "suspect_low": False,
+                "traits": list(cat.get("traits") or []),
+                "priority": "bundle_filler",
+                "reason": "missing_core_workhorse_for_4_roll_discount",
+            })
+            included_catalog_ids.add(core_id)
+
+    return {
+        "role_thresholds": {
+            "workhorse_grams": WORKHORSE_REORDER_GRAMS,
+            "accent_grams": ACCENT_REORDER_GRAMS,
+            "bulk_topup_max_grams": BULK_TOPUP_MAX_GRAMS,
+            "bulk_bundle_target_rolls": BULK_BUNDLE_TARGET_ROLLS,
+        },
+        "required_reorders": required_reorders,
+        "bulk_bundle_suggestions": bulk_bundle,
+        "bulk_bundle_roll_count": len(bulk_bundle),
+        "verify_first": verify_first,
+    }
+
+
+def cmd_recommend_reorder(args: argparse.Namespace) -> Dict[str, Any]:
+    """Role-aware reorder recommendations (workhorse 250g vs accent 150g) and 4-roll bulk bundle."""
+    low_res = cmd_low(args)
+    recs = low_res["reorder_recommendations"]
+    return {
+        "verdict": "OK",
+        "inventory_path": low_res["inventory_path"],
+        "exists": low_res["exists"],
+        "role_thresholds": recs["role_thresholds"],
+        "required_reorders": recs["required_reorders"],
+        "bulk_bundle_suggestions": recs["bulk_bundle_suggestions"],
+        "bulk_bundle_roll_count": recs["bulk_bundle_roll_count"],
+        "verify_first": recs["verify_first"],
+        "already_ordered_low_ids": low_res["already_ordered_low_ids"],
+        "replenished_low_ids": low_res["replenished_low_ids"],
+    }
+
+
+def _extract_3mf_slot_usage_with_meta(
+    sliced_3mf: Path,
+    plate_index: Optional[int] = None,
+) -> Tuple[List[Dict[str, Any]], str, List[str]]:
+    """Extract per-slot filament grams (reconciled against plate G-code), hex, and material."""
     if not sliced_3mf.is_file():
         raise SpoolError(f"Sliced .3mf not found: {sliced_3mf}")
     try:
@@ -2049,18 +2631,29 @@ def _extract_3mf_slot_usage(sliced_3mf: Path) -> List[Dict[str, Any]]:
     except ET.ParseError as exc:
         raise SpoolError(f"Invalid Metadata/slice_info.config XML in {sliced_3mf.name}: {exc}") from exc
 
-    by_slot: Dict[int, Dict[str, Any]] = {}
-    for elem in root.iter("filament"):
+    try:
+        plate_elem, resolved_plate = bambu_preflight._select_plate_from_xml(root, plate_index=plate_index)
+    except ValueError as exc:
+        raise SpoolError(str(exc)) from exc
+
+    # Preserve color & material for ALL declared slots (including 0.0g records) BEFORE filtering
+    # so any slot promoted from 0.0g by G-code reconciliation retains its exact hex & material.
+    meta_info: Dict[int, Dict[str, Any]] = {}
+    meta_grams: Dict[int, float] = {}
+    for elem in plate_elem.findall("filament"):
         raw_id = elem.attrib.get("id", "").strip()
         if not raw_id.isdigit():
             continue
         slot_id = int(raw_id)
+        if slot_id <= 0:
+            continue
         try:
             used_g = float(elem.attrib.get("used_g", "0") or 0.0)
         except ValueError:
             used_g = 0.0
-        if not math.isfinite(used_g) or used_g <= 0.0:
-            continue
+        if not math.isfinite(used_g) or used_g < 0.0:
+            used_g = 0.0
+
         raw_col = elem.attrib.get("color", "").strip()
         if not raw_col and 1 <= slot_id <= len(proj_colors):
             raw_col = proj_colors[slot_id - 1]
@@ -2074,13 +2667,53 @@ def _extract_3mf_slot_usage(sliced_3mf: Path) -> List[Dict[str, Any]]:
         if not mat and 1 <= slot_id <= len(proj_types):
             mat = proj_types[slot_id - 1]
         mat = mat or "PLA"
-        if slot_id in by_slot:
-            by_slot[slot_id]["used_g"] = round(by_slot[slot_id]["used_g"] + used_g, 2)
+
+        if slot_id not in meta_info:
+            meta_info[slot_id] = {"hex": norm_col, "material": mat}
         else:
-            by_slot[slot_id] = {"slot": slot_id, "used_g": round(used_g, 2), "hex": norm_col, "material": mat}
-    if not by_slot:
+            if not meta_info[slot_id].get("hex") and norm_col:
+                meta_info[slot_id]["hex"] = norm_col
+            if meta_info[slot_id].get("material") == "PLA" and mat != "PLA":
+                meta_info[slot_id]["material"] = mat
+
+        if used_g > 0.0:
+            meta_grams[slot_id] = round(meta_grams.get(slot_id, 0.0) + used_g, 2)
+
+    gcode_res = bambu_preflight.extract_gcode_grams_from_3mf(sliced_3mf, plate_index=resolved_plate)
+    reconciled = bambu_preflight.reconcile_slot_grams(meta_grams, gcode_res, plate_index=resolved_plate)
+
+    out: List[Dict[str, Any]] = []
+    for slot_id in sorted(reconciled.grams):
+        grams = round(float(reconciled.grams[slot_id]), 2)
+        if grams <= 0.0:
+            continue
+        info = meta_info.get(slot_id)
+        if info is None:
+            norm_col = None
+            if 1 <= slot_id <= len(proj_colors):
+                try:
+                    norm_col = normalize_hex(proj_colors[slot_id - 1])
+                except SpoolError:
+                    norm_col = None
+            mat = proj_types[slot_id - 1].strip() if 1 <= slot_id <= len(proj_types) and proj_types[slot_id - 1] else "PLA"
+            info = {"hex": norm_col, "material": mat or "PLA"}
+        out.append({
+            "slot": slot_id,
+            "used_g": grams,
+            "hex": info["hex"],
+            "material": info["material"],
+            "gram_source": reconciled.source,
+        })
+
+    if not out:
         raise SpoolError(f"No positive filament usage found in Metadata/slice_info.config of {sliced_3mf.name}.")
-    return [by_slot[k] for k in sorted(by_slot)]
+    return out, reconciled.source, list(reconciled.warnings)
+
+
+def _extract_3mf_slot_usage(sliced_3mf: Path, plate_index: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Extract per-slot filament grams, color hex, and material from a sliced .gcode.3mf."""
+    usages, _, _ = _extract_3mf_slot_usage_with_meta(sliced_3mf, plate_index=plate_index)
+    return usages
 
 
 def _deduct_grams_in_place(
@@ -2210,23 +2843,48 @@ def cmd_log_usage(args: argparse.Namespace) -> Dict[str, Any]:
             )
             resolved_by_slot_num = {int(lv["slot"]): lv for lv in resolved_views}
 
+        only_manual_slots = bool(getattr(args, "only_manual_slots", False))
+        plate_idx = getattr(args, "plate", None)
+        gram_source: Optional[str] = None
+        reconcile_warnings: List[str] = []
+
         if args.id:
             target = _find_spool(spools, args.id)
             if target is None:
                 raise SpoolError(f"Spool {args.id!r} not found in {inv_path}.")
-            rec = _deduct_grams_in_place(target, float(args.grams), bool(args.assume_full), today_iso)
-            enr = _enrich_spool(target, low_grams=low_g, critical_grams=crit_g)
-            rec["level"] = enr["level"]
-            deducted.append(rec)
-            if enr["is_low"]:
-                low_after_ids.append(target["id"])
+            if only_manual_slots and target.get("remain_source") == "rfid":
+                skipped.append({
+                    "spool_id": target["id"],
+                    "used_g": round(float(args.grams), 2),
+                    "reason": "rfid_tracked_spool",
+                })
+            else:
+                rec = _deduct_grams_in_place(target, float(args.grams), bool(args.assume_full), today_iso)
+                enr = _enrich_spool(target, low_grams=low_g, critical_grams=crit_g)
+                rec["level"] = enr["level"]
+                deducted.append(rec)
+                if enr["is_low"]:
+                    low_after_ids.append(target["id"])
         else:
-            slot_usages = _extract_3mf_slot_usage(Path(args.from_3mf).expanduser().resolve())
+            slot_usages, gram_source, reconcile_warnings = _extract_3mf_slot_usage_with_meta(
+                Path(args.from_3mf).expanduser().resolve(),
+                plate_index=plate_idx,
+            )
             for su in slot_usages:
                 slot_num = su["slot"]
                 if job_key and slot_num in prev_done_slots:
                     already_logged_slots.append(slot_num)
                     continue
+                live_slot = resolved_by_slot_num.get(slot_num)
+                if only_manual_slots and live_slot is not None and bool(live_slot.get("rfid_verified")):
+                    skipped.append({
+                        "slot": slot_num,
+                        "spool_id": live_slot.get("spool_id"),
+                        "used_g": su["used_g"],
+                        "reason": "rfid_tracked_slot",
+                    })
+                    continue
+
                 matched: Optional[Dict[str, Any]] = None
 
                 # 1. Explicit caller slot mapping always wins
@@ -2242,7 +2900,6 @@ def cmd_log_usage(args: argparse.Namespace) -> Dict[str, Any]:
                         continue
                 else:
                     # 2. If AMS status is provided, verify the resolved bay's color & material match the archive
-                    live_slot = resolved_by_slot_num.get(slot_num)
                     query_slot: Optional[Dict[str, Any]] = None
                     if live_slot is not None:
                         is_pinned = live_slot.get("resolution_source") == "pinned"
@@ -2313,6 +2970,15 @@ def cmd_log_usage(args: argparse.Namespace) -> Dict[str, Any]:
                             continue
                         matched = candidates[0]
 
+                if only_manual_slots and matched.get("remain_source") == "rfid":
+                    skipped.append({
+                        "slot": slot_num,
+                        "spool_id": matched["id"],
+                        "used_g": su["used_g"],
+                        "reason": "rfid_tracked_spool",
+                    })
+                    continue
+
                 try:
                     rec = _deduct_grams_in_place(matched, float(su["used_g"]), bool(args.assume_full), today_iso)
                     enr = _enrich_spool(matched, low_grams=low_g, critical_grams=crit_g)
@@ -2329,9 +2995,12 @@ def cmd_log_usage(args: argparse.Namespace) -> Dict[str, Any]:
                         "reason": str(exc),
                     })
 
+        retryable_skipped = [
+            s for s in skipped if s.get("reason") not in ("rfid_tracked_slot", "rfid_tracked_spool")
+        ]
         if not args.dry_run and deducted:
             if job_key:
-                if not skipped:
+                if not retryable_skipped:
                     logged = list(working.get("logged_jobs") or [])
                     if job_key not in logged:
                         logged.append(job_key)
@@ -2347,7 +3016,7 @@ def cmd_log_usage(args: argparse.Namespace) -> Dict[str, Any]:
                     working.pop("logged_job_slots", None)
             save_inventory(inv_path, working)
 
-    return {
+    result_out: Dict[str, Any] = {
         "verdict": "OK",
         "inventory_path": str(inv_path),
         "dry_run": bool(args.dry_run),
@@ -2358,6 +3027,11 @@ def cmd_log_usage(args: argparse.Namespace) -> Dict[str, Any]:
         "skipped": skipped,
         "low_spool_ids": low_after_ids,
     }
+    if gram_source is not None:
+        result_out["gram_source"] = gram_source
+    if reconcile_warnings:
+        result_out["warnings"] = reconcile_warnings
+    return result_out
 
 
 def _resolve_bambu_cli_path(cli_override: Optional[str] = None) -> Path:
@@ -3170,6 +3844,7 @@ def cmd_alerts(args: argparse.Namespace) -> Dict[str, Any]:
         "notified": notified,
         "alerts": alerts,
         "reorder_shopping_list": reorder_shopping_list,
+        "reorder_recommendations": low_res["reorder_recommendations"],
     }
 
 
@@ -3210,6 +3885,7 @@ def cmd_palette(args: argparse.Namespace) -> Dict[str, Any]:
             "name": slot["name"],
             "hex": slot["hex"],
             "material": slot["material"],
+            "traits": list(slot.get("traits") or _infer_traits(slot.get("material", ""))),
             "remain_grams": slot["remain_grams"],
             "resolution_source": slot.get("resolution_source"),
         })
@@ -3223,8 +3899,11 @@ def cmd_palette(args: argparse.Namespace) -> Dict[str, Any]:
             "name": sp["name"],
             "hex": sp["hex"],
             "material": sp["material"],
+            "traits": list(sp.get("traits") or []),
             "remain_grams": sp.get("remain_grams"),
         })
+
+    material_notes = _material_notes_for_items(all_colors)
 
     return {
         "verdict": "OK",
@@ -3234,6 +3913,7 @@ def cmd_palette(args: argparse.Namespace) -> Dict[str, Any]:
         "loaded_slots": loaded_views,
         "unassigned_slots": unassigned_slots,
         "bay_diagnostics": bay_diagnostics,
+        "material_notes": material_notes,
         "shelf_spools": [
             {
                 "id": sp["id"],
@@ -3241,6 +3921,7 @@ def cmd_palette(args: argparse.Namespace) -> Dict[str, Any]:
                 "name": sp["name"],
                 "hex": sp["hex"],
                 "material": sp["material"],
+                "traits": list(sp.get("traits") or []),
                 "qty": sp["qty"],
                 "remain_grams": sp.get("remain_grams"),
                 "total_remain_grams": sp.get("total_remain_grams"),
@@ -3258,6 +3939,7 @@ def cmd_palette(args: argparse.Namespace) -> Dict[str, Any]:
                 "name": sp["name"],
                 "hex": sp["hex"],
                 "material": sp["material"],
+                "traits": list(sp.get("traits") or []),
                 "arrives": sp.get("arrives"),
                 "delivery_due": sp["delivery_due"],
             }
@@ -3370,6 +4052,7 @@ def cmd_plan_swaps(args: argparse.Namespace) -> Dict[str, Any]:
                 "material": lv["material"],
                 "color_family": cat["color_family"] if cat else "custom",
                 "tags": list(cat["tags"]) if cat else [],
+                "traits": list(lv.get("traits") or _infer_traits(lv.get("material", ""), cat)),
                 "status": "on_hand",
                 "loaded_in_slots": [lv["label"]],
             })
@@ -3420,6 +4103,7 @@ def cmd_plan_swaps(args: argparse.Namespace) -> Dict[str, Any]:
                 "spool_id": sp["id"],
                 "name": sp["name"],
                 "hex": sp["hex"],
+                "traits": list(sp.get("traits") or []),
             })
         else:
             need_loading.append(sp)
@@ -3448,6 +4132,7 @@ def cmd_plan_swaps(args: argparse.Namespace) -> Dict[str, Any]:
                 "load_spool_id": sp["id"],
                 "load": f"{sp['name']} ({sp['hex']})",
                 "hex": sp["hex"],
+                "traits": list(sp.get("traits") or []),
             })
         else:
             overflow.append({"spool_id": sp["id"], "name": sp["name"], "hex": sp["hex"]})
@@ -3461,6 +4146,7 @@ def cmd_plan_swaps(args: argparse.Namespace) -> Dict[str, Any]:
         "swap_count": len(swaps),
         "keep_slots": keep_slots,
         "swaps": swaps,
+        "material_notes": _material_notes_for_items(resolved),
         "unassigned_slots": unassigned_slots,
         "bay_diagnostics": bay_diagnostics,
         "missing_colors": missing,
@@ -3512,6 +4198,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_low.add_argument("--critical-grams", type=float, default=DEFAULT_CRITICAL_GRAMS, help="Critical-spool threshold in grams (default 100).")
     p_low.add_argument("--today", default=None, help="Override today's date (YYYY-MM-DD).")
 
+    p_rr = sub.add_parser("recommend-reorder", help="Role-aware reorder guidance (workhorse 250g vs accent 150g) and 4-roll bulk bundle suggestions.")
+    p_rr.add_argument("--file", default=None, help="Custom spool_inventory.json path.")
+    p_rr.add_argument("--ams-status", default=None, help="Saved bambu_preflight.py status JSON for live RFID grams.")
+    p_rr.add_argument("--live", action="store_true", help="Query bambu_preflight.py status live for RFID grams.")
+    p_rr.add_argument("--host", default=None, help="Optional printer LAN IP when using --live.")
+    p_rr.add_argument("--low-grams", type=float, default=DEFAULT_LOW_GRAMS, help="Legacy low-spool warning threshold in grams (default 200).")
+    p_rr.add_argument("--critical-grams", type=float, default=DEFAULT_CRITICAL_GRAMS, help="Legacy critical-spool threshold in grams (default 100).")
+    p_rr.add_argument("--today", default=None, help="Override today's date (YYYY-MM-DD).")
+
     p_alerts = sub.add_parser("alerts", help="Emit severity-ordered reorder, RFID dropout, bay-mismatch, and delivery-due alerts.")
     p_alerts.add_argument("--file", default=None, help="Custom spool_inventory.json path.")
     p_alerts.add_argument("--ams-status", default=None, help="Saved bambu_preflight.py status JSON for live bay & RFID checks.")
@@ -3527,8 +4222,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_use.add_argument("--id", default=None, help="Spool ID, Bambu code, or name for manual deduction.")
     p_use.add_argument("--grams", type=float, default=None, help="Grams used (required with --id).")
     p_use.add_argument("--from-3mf", default=None, help="Sliced .gcode.3mf archive with Metadata/slice_info.config.")
+    p_use.add_argument("--plate", type=int, default=None, help="Explicit 1-based plate index for multi-plate .gcode.3mf archives.")
     p_use.add_argument("--slot-map", default=None, help="Explicit comma-separated slot-to-spool map (e.g. '1:bambu_10200,2:bambu_10501').")
     p_use.add_argument("--job-key", default=None, help="Optional idempotent job key so re-running never double-deducts.")
+    p_use.add_argument("--only-manual-slots", action="store_true", help="Skip RFID-tracked slots/spools so automated post-finish logging never double-deducts RFID stock.")
     p_use.add_argument("--ams-status", default=None, help="Optional bambu_preflight.py status JSON to map slot IDs cleanly.")
     p_use.add_argument("--live", action="store_true", help="Query live AMS status to map slot IDs.")
     p_use.add_argument("--host", default=None, help="Optional printer LAN IP when using --live.")
@@ -3602,6 +4299,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "inventory": cmd_inventory,
         "add": cmd_add,
         "low": cmd_low,
+        "recommend-reorder": cmd_recommend_reorder,
         "alerts": cmd_alerts,
         "log-usage": cmd_log_usage,
         "pin-slot": cmd_pin_slot,

@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass, field
 import importlib.util
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -14,7 +17,7 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
@@ -335,28 +338,476 @@ def fetch_status(
     return normalize_printer_status(raw, printer=printer)
 
 
-def extract_required_grams(sliced_path: Path) -> Dict[int, float]:
-    """Extract per-slot required grams from Bambu Studio CLI result.json or sliced .gcode.3mf."""
+DEFAULT_FILAMENT_DENSITY_G_CM3 = 1.26
+DEFAULT_FILAMENT_DIAMETER_MM = 1.75
+GCODE_RECONCILE_MIN_DELTA_G = 1.0
+GCODE_RECONCILE_MIN_REL_DIFF = 0.25
+GCODE_PLAUSIBILITY_MIN_RATIO = 0.75
+GCODE_PLAUSIBILITY_MAX_RATIO = 1.25
+GCODE_UNLOAD_SENTINELS = frozenset({255, 65535, 65279})
+
+_RE_VT_MARKER = re.compile(r"^\s*;\s*VT(\d+)\b", re.IGNORECASE)
+_RE_DENSITY_HEADER = re.compile(r"^\s*;\s*filament_density\s*[:=]\s*(.+)$", re.IGNORECASE)
+_RE_DIAMETER_HEADER = re.compile(r"^\s*;\s*filament_diameter\s*[:=]\s*(.+)$", re.IGNORECASE)
+_RE_M620_CMD = re.compile(r"^M620(?:\s+|$)(.*)$", re.IGNORECASE)
+_RE_M620_SLOT = re.compile(r"\bS(\d+)([A-Z]?)\b", re.IGNORECASE)
+_RE_TOOL_CMD = re.compile(r"^T(\d+)(?:\s|$)", re.IGNORECASE)
+_RE_M82_CMD = re.compile(r"^M82(?:\s|$)", re.IGNORECASE)
+_RE_M83_CMD = re.compile(r"^M83(?:\s|$)", re.IGNORECASE)
+_RE_G92_CMD = re.compile(r"^G92(?:\s+|$)(.*)$", re.IGNORECASE)
+_RE_EXT_MOVE_CMD = re.compile(r"^G0?[0-35](?:\s+|$)(.*)$", re.IGNORECASE)
+_RE_E_PARAM = re.compile(r"(?:^|\s)E([+-]?(?:\d+\.?\d*|\.\d+))(?=\s|$)", re.IGNORECASE)
+_RE_FLOAT_TOKEN = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)")
+
+
+@dataclass
+class GcodeParseResult:
+    """Structured output from parsing Bambu Studio G-code filament extrusion."""
+
+    grams_by_slot: Dict[int, float] = field(default_factory=dict)
+    observed_slots: List[int] = field(default_factory=list)
+    complete: bool = True
+    total_grams: float = 0.0
+    unattributed_startup_grams: float = 0.0
+    unsupported_reason: Optional[str] = None
+    warnings: List[str] = field(default_factory=list)
+
+
+@dataclass
+class ReconciledSlotGrams:
+    """Per-slot filament grams with provenance after comparing slice metadata against G-code."""
+
+    grams: Dict[int, float]
+    metadata_grams: Dict[int, float]
+    gcode_grams: Dict[int, float]
+    source: str
+    plate_index: int = 1
+    warnings: List[str] = field(default_factory=list)
+    discrepancies: List[Dict[str, Any]] = field(default_factory=list)
+    gcode_complete: Optional[bool] = None
+
+
+def _parse_header_floats(raw: str) -> List[float]:
+    vals: List[float] = []
+    for tok in _RE_FLOAT_TOKEN.findall(raw):
+        try:
+            v = float(tok)
+            if math.isfinite(v) and v > 0.0:
+                vals.append(v)
+        except ValueError:
+            pass
+    return vals
+
+
+def _mm_to_grams(length_mm: float, diameter_mm: float, density_g_cm3: float) -> float:
+    area_mm2 = math.pi * ((diameter_mm * 0.5) ** 2)
+    volume_cm3 = (area_mm2 * length_mm) / 1000.0
+    return volume_cm3 * density_g_cm3
+
+
+def parse_gcode_filament_grams(gcode_source: Union[str, Iterable[str]]) -> GcodeParseResult:
+    """Parse per-slot net extruded filament grams from Bambu Studio G-code.
+
+    Tracks M82 (absolute, Marlin startup default) vs M83 (relative), G92 E<val> resets,
+    initial ;VT<n> marker (attributing pre-VT startup prime-line extrusion to that initial tool),
+    M620 S<n>A / T<n> tool changes, and M620 S255 / T255 / T65535 / T65279 unloads.
+    Detects unsupported multi-hotend/H2D tool syntax and returns complete=False so callers
+    retain metadata safely without lowering runway requirements.
+    """
+    lines = gcode_source.splitlines() if isinstance(gcode_source, str) else gcode_source
+
+    densities: List[float] = []
+    diameters: List[float] = []
+    # Marlin/Bambu starts in absolute extrusion mode (M82) until M83 is seen.
+    relative_extrusion = False
+    abs_e = 0.0
+    active_tool: Optional[int] = None
+    first_tool_seen = False
+    startup_mm = 0.0
+    mm_by_tool: Dict[int, float] = {}
+    observed_tools: set[int] = set()
+    complete = True
+    unsupported_reason: Optional[str] = None
+    warnings: List[str] = []
+
+    for raw_line in lines:
+        if not raw_line:
+            continue
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+
+        # Header & special comment directives checked before stripping ';' comments.
+        if stripped.startswith(";"):
+            m_vt = _RE_VT_MARKER.match(stripped)
+            if m_vt:
+                t_idx = int(m_vt.group(1))
+                if t_idx in GCODE_UNLOAD_SENTINELS:
+                    active_tool = None
+                elif t_idx >= 255:
+                    complete = False
+                    unsupported_reason = unsupported_reason or f"unsupported_vt_tool:VT{t_idx}"
+                else:
+                    if not first_tool_seen and startup_mm != 0.0:
+                        mm_by_tool[t_idx] = mm_by_tool.get(t_idx, 0.0) + startup_mm
+                        startup_mm = 0.0
+                    active_tool = t_idx
+                    first_tool_seen = True
+                    observed_tools.add(t_idx)
+                continue
+            if not densities:
+                m_den = _RE_DENSITY_HEADER.match(stripped)
+                if m_den:
+                    densities = _parse_header_floats(m_den.group(1))
+                    continue
+            if not diameters:
+                m_dia = _RE_DIAMETER_HEADER.match(stripped)
+                if m_dia:
+                    diameters = _parse_header_floats(m_dia.group(1))
+                    continue
+            continue
+
+        code = stripped.split(";", 1)[0].strip()
+        if not code:
+            continue
+
+        if _RE_M83_CMD.match(code):
+            relative_extrusion = True
+            continue
+        if _RE_M82_CMD.match(code):
+            relative_extrusion = False
+            continue
+
+        m_g92 = _RE_G92_CMD.match(code)
+        if m_g92:
+            m_e = _RE_E_PARAM.search(m_g92.group(1))
+            if m_e:
+                abs_e = float(m_e.group(1))
+            continue
+
+        m_m620 = _RE_M620_CMD.match(code)
+        if m_m620:
+            rest = m_m620.group(1).strip()
+            if not rest:
+                continue
+            # Multi-hotend / H2D M620 modes (e.g. M620 M, hotend suffix L/R, or slot >= 256)
+            m_slot = _RE_M620_SLOT.search(rest)
+            if m_slot:
+                s_idx = int(m_slot.group(1))
+                suffix = (m_slot.group(2) or "").upper()
+                if suffix and suffix != "A":
+                    complete = False
+                    unsupported_reason = unsupported_reason or f"unsupported_m620_suffix:{code}"
+                    continue
+                if s_idx in GCODE_UNLOAD_SENTINELS:
+                    active_tool = None
+                    continue
+                if s_idx >= 255:
+                    complete = False
+                    unsupported_reason = unsupported_reason or f"unsupported_m620_slot:{code}"
+                    continue
+                active_tool = s_idx
+                first_tool_seen = True
+                observed_tools.add(s_idx)
+            elif re.search(r"\b[MLR]\b", rest, re.IGNORECASE):
+                complete = False
+                unsupported_reason = unsupported_reason or f"unsupported_m620_mode:{code}"
+            continue
+
+        m_tool = _RE_TOOL_CMD.match(code)
+        if m_tool:
+            t_idx = int(m_tool.group(1))
+            if t_idx in GCODE_UNLOAD_SENTINELS:
+                active_tool = None
+                continue
+            if t_idx >= 255:
+                complete = False
+                unsupported_reason = unsupported_reason or f"unsupported_tool_cmd:T{t_idx}"
+                continue
+            active_tool = t_idx
+            first_tool_seen = True
+            observed_tools.add(t_idx)
+            continue
+
+        m_move = _RE_EXT_MOVE_CMD.match(code)
+        if m_move:
+            m_e = _RE_E_PARAM.search(m_move.group(1))
+            if not m_e:
+                continue
+            e_val = float(m_e.group(1))
+            if relative_extrusion:
+                delta_e = e_val
+            else:
+                delta_e = e_val - abs_e
+                abs_e = e_val
+            if active_tool is None:
+                if not first_tool_seen:
+                    startup_mm += delta_e
+            else:
+                mm_by_tool[active_tool] = mm_by_tool.get(active_tool, 0.0) + delta_e
+
+    grams_by_slot: Dict[int, float] = {}
+    for t_idx in sorted(mm_by_tool):
+        net_mm = mm_by_tool[t_idx]
+        if net_mm <= 0.0:
+            continue
+        density = densities[t_idx] if t_idx < len(densities) else DEFAULT_FILAMENT_DENSITY_G_CM3
+        diameter = diameters[t_idx] if t_idx < len(diameters) else DEFAULT_FILAMENT_DIAMETER_MM
+        g = round(_mm_to_grams(net_mm, diameter, density), 2)
+        if g > 0.0:
+            grams_by_slot[t_idx + 1] = g
+
+    unattributed_g = 0.0
+    if startup_mm > 0.0:
+        d0 = densities[0] if densities else DEFAULT_FILAMENT_DENSITY_G_CM3
+        dia0 = diameters[0] if diameters else DEFAULT_FILAMENT_DIAMETER_MM
+        unattributed_g = round(_mm_to_grams(startup_mm, dia0, d0), 2)
+        if unattributed_g > 0.5:
+            complete = False
+            unsupported_reason = unsupported_reason or "unattributed_startup_extrusion"
+            warnings.append(
+                f"G-code contained {unattributed_g}g of extrusion before any active tool was identified; "
+                "retaining slice metadata."
+            )
+
+    if unsupported_reason:
+        warnings.append(
+            f"G-code parser encountered unsupported machine/tool syntax ({unsupported_reason}); "
+            "retaining slice metadata."
+        )
+
+    total_g = round(sum(grams_by_slot.values()), 2)
+    return GcodeParseResult(
+        grams_by_slot=grams_by_slot,
+        observed_slots=sorted(t + 1 for t in observed_tools),
+        complete=complete,
+        total_grams=total_g,
+        unattributed_startup_grams=unattributed_g,
+        unsupported_reason=unsupported_reason,
+        warnings=warnings,
+    )
+
+
+def _plate_index_from_xml_element(plate_elem: ET.Element, fallback_ordinal: int) -> int:
+    for meta in plate_elem.findall("metadata"):
+        if meta.attrib.get("key") == "index":
+            idx = _safe_int(meta.attrib.get("value"), 0)
+            if idx > 0:
+                return idx
+    return fallback_ordinal
+
+
+def _select_plate_from_xml(root: ET.Element, plate_index: Optional[int] = None) -> Tuple[ET.Element, int]:
+    plates = root.findall("plate")
+    if not plates:
+        raise ValueError("No <plate> elements found in XML metadata.")
+    indexed = [(_plate_index_from_xml_element(p, i + 1), p) for i, p in enumerate(plates)]
+    if plate_index is not None:
+        for idx, p in indexed:
+            if idx == plate_index:
+                return p, idx
+        available = [idx for idx, _ in indexed]
+        raise ValueError(f"Plate {plate_index} not found in XML metadata (available plates: {available}).")
+    if len(indexed) > 1:
+        available = [idx for idx, _ in indexed]
+        raise ValueError(
+            f"Multi-plate archive has plates {available}; pass an explicit plate_index to avoid ambiguity."
+        )
+    return indexed[0][1], indexed[0][0]
+
+
+def _select_plate_from_json(data: Mapping[str, Any], plate_index: Optional[int] = None) -> Tuple[Dict[str, Any], int]:
+    plates = data.get("sliced_plates") or []
+    if not plates:
+        raise ValueError("No sliced_plates entries found in result.json.")
+    indexed: List[Tuple[int, Dict[str, Any]]] = []
+    for i, p in enumerate(plates):
+        if not isinstance(p, dict):
+            continue
+        p_idx = _safe_int(p.get("index"), 0)
+        if p_idx <= 0:
+            p_idx = i + 1
+        indexed.append((p_idx, p))
+    if not indexed:
+        raise ValueError("No valid sliced_plates objects found in result.json.")
+    if plate_index is not None:
+        for idx, p in indexed:
+            if idx == plate_index:
+                return p, idx
+        available = [idx for idx, _ in indexed]
+        raise ValueError(f"Plate {plate_index} not found in result.json (available plates: {available}).")
+    if len(indexed) > 1:
+        available = [idx for idx, _ in indexed]
+        raise ValueError(
+            f"Multi-plate result.json has plates {available}; pass an explicit plate_index to avoid ambiguity."
+        )
+    return indexed[0][1], indexed[0][0]
+
+
+def extract_gcode_grams_from_3mf(
+    sliced_3mf: Optional[Path],
+    plate_index: int = 1,
+    sibling_gcode: Optional[Path] = None,
+) -> Optional[GcodeParseResult]:
+    """Stream and parse Metadata/plate_<plate_index>.gcode from a sliced .gcode.3mf (or verified sibling file)."""
+    member = f"Metadata/plate_{plate_index}.gcode"
+    if sliced_3mf is not None and sliced_3mf.is_file():
+        try:
+            with zipfile.ZipFile(sliced_3mf, "r") as zf:
+                if member in set(zf.namelist()):
+                    with zf.open(member, "r") as raw_fh:
+                        lines = (raw.decode("utf-8", errors="replace") for raw in raw_fh)
+                        return parse_gcode_filament_grams(lines)
+        except (zipfile.BadZipFile, OSError):
+            pass
+
+    if sibling_gcode is not None and sibling_gcode.is_file():
+        with sibling_gcode.open("r", encoding="utf-8", errors="replace") as fh:
+            return parse_gcode_filament_grams(fh)
+
+    return None
+
+
+def reconcile_slot_grams(
+    metadata_grams: Mapping[int, float],
+    gcode_result: Optional[GcodeParseResult],
+    plate_index: int = 1,
+) -> ReconciledSlotGrams:
+    """Reconcile Bambu Studio slice metadata grams against parsed plate G-code extrusion.
+
+    Protects against Bambu Studio 2.9 CLI initial-extruder misattribution while guaranteeing
+    that an incomplete or implausible G-code parse never lowers runway requirements.
+    """
+    meta_clean = {int(k): round(float(v), 2) for k, v in metadata_grams.items() if int(k) > 0 and float(v) > 0.0}
+    if gcode_result is None:
+        return ReconciledSlotGrams(
+            grams=dict(meta_clean),
+            metadata_grams=meta_clean,
+            gcode_grams={},
+            source="slice_metadata",
+            plate_index=plate_index,
+            gcode_complete=None,
+        )
+
+    gc_clean = {
+        int(k): round(float(v), 2) for k, v in gcode_result.grams_by_slot.items() if int(k) > 0 and float(v) > 0.0
+    }
+    warnings = list(gcode_result.warnings)
+
+    if not gc_clean:
+        return ReconciledSlotGrams(
+            grams=dict(meta_clean),
+            metadata_grams=meta_clean,
+            gcode_grams=gc_clean,
+            source="slice_metadata_incomplete_gcode" if not gcode_result.complete else "slice_metadata",
+            plate_index=plate_index,
+            warnings=warnings,
+            gcode_complete=gcode_result.complete,
+        )
+
+    union_slots = sorted(set(meta_clean) | set(gc_clean))
+    discrepancies: List[Dict[str, Any]] = []
+    for slot in union_slots:
+        m_val = meta_clean.get(slot, 0.0)
+        g_val = gc_clean.get(slot, 0.0)
+        delta = round(g_val - m_val, 2)
+        rel = None if m_val <= 0.0 else round(abs(delta) / m_val, 3)
+        if abs(delta) > GCODE_RECONCILE_MIN_DELTA_G and (m_val <= 0.0 or (rel is not None and rel > GCODE_RECONCILE_MIN_REL_DIFF)):
+            discrepancies.append({
+                "slot": slot,
+                "metadata_g": m_val,
+                "gcode_g": g_val,
+                "delta_g": delta,
+                "rel_diff": rel,
+            })
+
+    meta_total = round(sum(meta_clean.values()), 2)
+    gc_total = round(sum(gc_clean.values()), 2)
+    plausible_total = True
+    if meta_total > 1.0:
+        ratio = gc_total / meta_total
+        plausible_total = GCODE_PLAUSIBILITY_MIN_RATIO <= ratio <= GCODE_PLAUSIBILITY_MAX_RATIO
+
+    if not gcode_result.complete or not plausible_total:
+        if not plausible_total:
+            warnings.append(
+                f"Parsed G-code total ({gc_total}g) diverged outside plausibility bounds vs slice metadata "
+                f"({meta_total}g); keeping conservative per-slot max for runway safety."
+            )
+        # Never lower runway requirements from an incomplete or implausible parse.
+        guarded = {
+            slot: round(max(meta_clean.get(slot, 0.0), gc_clean.get(slot, 0.0)), 2)
+            for slot in union_slots
+            if max(meta_clean.get(slot, 0.0), gc_clean.get(slot, 0.0)) > 0.0
+        }
+        return ReconciledSlotGrams(
+            grams=guarded if not plausible_total and discrepancies else dict(meta_clean),
+            metadata_grams=meta_clean,
+            gcode_grams=gc_clean,
+            source="slice_metadata_incomplete_gcode" if not gcode_result.complete else "slice_metadata_guarded",
+            plate_index=plate_index,
+            warnings=warnings,
+            discrepancies=discrepancies,
+            gcode_complete=gcode_result.complete,
+        )
+
+    if discrepancies:
+        parts = [f"Slot {d['slot']} ({d['metadata_g']}g metadata vs {d['gcode_g']}g gcode)" for d in discrepancies]
+        warnings.append(
+            "Bambu Studio slice metadata disagreed with plate G-code extrusion on "
+            + ", ".join(parts)
+            + "; using parsed G-code per-slot totals."
+        )
+        return ReconciledSlotGrams(
+            grams=dict(gc_clean),
+            metadata_grams=meta_clean,
+            gcode_grams=gc_clean,
+            source="gcode_reconciled",
+            plate_index=plate_index,
+            warnings=warnings,
+            discrepancies=discrepancies,
+            gcode_complete=True,
+        )
+
+    return ReconciledSlotGrams(
+        grams=dict(meta_clean),
+        metadata_grams=meta_clean,
+        gcode_grams=gc_clean,
+        source="slice_metadata",
+        plate_index=plate_index,
+        warnings=warnings,
+        discrepancies=[],
+        gcode_complete=True,
+    )
+
+
+def extract_reconciled_slot_grams(
+    sliced_path: Path,
+    gcode_3mf: Optional[Path] = None,
+    plate_index: Optional[int] = None,
+    sibling_gcode: Optional[Path] = None,
+) -> ReconciledSlotGrams:
+    """Extract per-slot filament grams from result.json or .gcode.3mf and reconcile with plate G-code."""
     if not sliced_path.is_file():
         raise FileNotFoundError(f"Sliced artifact not found: {sliced_path}")
 
+    resolved_plate = 1
+    meta_usage: Dict[int, float] = {}
+    archive_for_gcode = gcode_3mf
+
     if sliced_path.suffix.lower() == ".json":
         data = json.loads(sliced_path.read_text(encoding="utf-8"))
-        plates = data.get("sliced_plates") or []
-        if not plates:
-            raise ValueError(f"No sliced_plates entries found in {sliced_path}")
-        filaments = plates[0].get("filaments") or []
-        usage: Dict[int, float] = {}
+        plate_obj, resolved_plate = _select_plate_from_json(data, plate_index=plate_index)
+        filaments = plate_obj.get("filaments") or []
         for item in filaments:
             slot = _safe_int(item.get("id"), 0)
             grams = _safe_float(item.get("total_used_g"), 0.0)
             if slot > 0 and grams > 0:
-                usage[slot] = round(usage.get(slot, 0.0) + grams, 2)
-        if not usage:
+                meta_usage[slot] = round(meta_usage.get(slot, 0.0) + grams, 2)
+        if not meta_usage:
             raise ValueError(f"No filament gram totals found in {sliced_path}")
-        return usage
-
-    if sliced_path.suffix.lower() == ".3mf":
+    elif sliced_path.suffix.lower() == ".3mf":
+        archive_for_gcode = archive_for_gcode or sliced_path
         with zipfile.ZipFile(sliced_path, "r") as zf:
             names = set(zf.namelist())
             if "Metadata/slice_info.config" not in names:
@@ -366,24 +817,35 @@ def extract_required_grams(sliced_path: Path) -> Dict[int, float]:
                 )
             xml_text = zf.read("Metadata/slice_info.config").decode("utf-8")
         root = ET.fromstring(xml_text)
-        usage = {}
-        for elem in root.iter("filament"):
+        plate_elem, resolved_plate = _select_plate_from_xml(root, plate_index=plate_index)
+        for elem in plate_elem.findall("filament"):
             slot = _safe_int(elem.attrib.get("id"), 0)
             grams = _safe_float(elem.attrib.get("used_g"), 0.0)
             if slot > 0 and grams > 0:
-                usage[slot] = round(usage.get(slot, 0.0) + grams, 2)
-        if not usage:
+                meta_usage[slot] = round(meta_usage.get(slot, 0.0) + grams, 2)
+        if not meta_usage:
             raise ValueError(f"Metadata/slice_info.config in {sliced_path.name} has no filament gram totals")
-        return usage
+    else:
+        raise ValueError(f"Unsupported runway input {sliced_path.name}; expected result.json or sliced .gcode.3mf")
 
-    raise ValueError(f"Unsupported runway input {sliced_path.name}; expected result.json or sliced .gcode.3mf")
+    gcode_result = extract_gcode_grams_from_3mf(
+        archive_for_gcode,
+        plate_index=resolved_plate,
+        sibling_gcode=sibling_gcode,
+    )
+    return reconcile_slot_grams(meta_usage, gcode_result, plate_index=resolved_plate)
 
 
-def extract_filament_nozzles(archive_path: Path) -> Dict[int, int]:
-    return plate_nozzle_info(archive_path)[1]
+def extract_required_grams(sliced_path: Path, plate_index: Optional[int] = None) -> Dict[int, float]:
+    """Extract per-slot required grams from Bambu Studio CLI result.json or sliced .gcode.3mf."""
+    return extract_reconciled_slot_grams(sliced_path, plate_index=plate_index).grams
 
 
-def plate_nozzle_info(archive_path: Path) -> Tuple[Optional[str], Dict[int, int]]:
+def extract_filament_nozzles(archive_path: Path, plate_index: Optional[int] = None) -> Dict[int, int]:
+    return plate_nozzle_info(archive_path, plate_index=plate_index)[1]
+
+
+def plate_nozzle_info(archive_path: Path, plate_index: Optional[int] = None) -> Tuple[Optional[str], Dict[int, int]]:
     """Read printer key and {filament slot: extruder id} from a packed or sliced .3mf for a multi-nozzle printer.
 
     Returns an empty map for single-nozzle printers, unknown printers, and anything that is not a .3mf.
@@ -407,9 +869,14 @@ def plate_nozzle_info(archive_path: Path) -> Tuple[Optional[str], Dict[int, int]
                 root = ET.fromstring(zf.read(member))
             except ET.ParseError:
                 continue
-            plate = root.find("plate")
-            if plate is None:
-                continue
+            try:
+                plate, _ = _select_plate_from_xml(root, plate_index=plate_index)
+            except ValueError:
+                if plate_index is not None:
+                    raise
+                plate = root.find("plate")
+                if plate is None:
+                    continue
             meta = {m.attrib.get("key"): m.attrib.get("value", "") for m in plate.findall("metadata")}
             if profile is None:
                 profile = bambu_printers.printer_from_model(meta.get("printer_model_id"))
@@ -590,6 +1057,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_run = sub.add_parser("runway", help="Check sliced filament grams against live AMS remaining runway.")
     p_run.add_argument("--sliced", required=True, help="Path to Bambu Studio CLI result.json or sliced .gcode.3mf.")
+    p_run.add_argument("--plate", type=int, default=None, help="Explicit 1-based plate index (required for multi-plate archives).")
     p_run.add_argument("--bambu-cli", default=None, help="Explicit path to bambu CLI binary.")
     p_run.add_argument("--host", default=None, help="Optional LAN host override.")
     p_run.add_argument("--status-file", default=None, help="Optional saved status JSON instead of querying live printer.")
@@ -612,14 +1080,18 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
 
         if args.command == "runway":
-            required = extract_required_grams(Path(args.sliced))
-            printer, nozzles = plate_nozzle_info(Path(args.sliced))
+            rec = extract_reconciled_slot_grams(Path(args.sliced), plate_index=args.plate)
+            printer, nozzles = plate_nozzle_info(Path(args.sliced), plate_index=rec.plate_index)
             status = fetch_status(
                 cli_override=args.bambu_cli, host_override=args.host, status_file=args.status_file, printer=args.printer or printer
             )
             result = evaluate_runway(
-                required, status, margin=args.margin, filament_nozzles=nozzles, printer=args.printer or printer
+                rec.grams, status, margin=args.margin, filament_nozzles=nozzles, printer=args.printer or printer
             )
+            if rec.warnings:
+                result["warnings"] = list(result.get("warnings") or []) + rec.warnings
+            result["gram_source"] = rec.source
+            result["plate_index"] = rec.plate_index
             print(json.dumps(result, indent=2))
             return 0 if result["verdict"] in ("PROCEED", "UNKNOWN_RUNWAY") else 2
     except Exception as exc:

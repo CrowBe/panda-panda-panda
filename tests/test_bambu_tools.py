@@ -2141,3 +2141,326 @@ def test_guide_render_html_video_mode_mixed_tabs_and_xss(tmp_path: Path) -> None
             {"tabs": [{"label": "Empty"}]},
             tmp_path / "bad2.html",
         )
+
+
+def _make_sliced_3mf(
+    path: Path,
+    slice_info_xml: str,
+    plate_gcodes: dict[int, str] | None = None,
+    project_settings: dict | None = None,
+    plate_pngs: list[int] | None = None,
+) -> Path:
+    png_stub = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("Metadata/slice_info.config", slice_info_xml)
+        if project_settings is not None:
+            zf.writestr("Metadata/project_settings.config", json.dumps(project_settings))
+        for p_idx in (plate_pngs if plate_pngs is not None else [1]):
+            zf.writestr(f"Metadata/plate_{p_idx}.png", png_stub)
+        for p_idx, gc in (plate_gcodes or {}).items():
+            zf.writestr(f"Metadata/plate_{p_idx}.gcode", gc)
+    return path
+
+
+def test_gcode_filament_parser_and_reconciliation_vt2_bug(tmp_path: Path) -> None:
+    # 1 mm of 1.75 mm PLA at 1.26 g/cm^3 is ~0.003030655 g -> ~329.96 mm per gram.
+    mm_per_g = 1000.0 / (3.141592653589793 * (1.75 / 2.0) ** 2 * 1.26)
+    s3_slab_mm = 11.47 * mm_per_g
+    s3_extra_pos_mm = 1.23 * mm_per_g
+    s3_retract_mm = 0.68 * mm_per_g  # 11.47 + 1.23 + 0.09 startup = 12.79g pos; minus 0.68g = 12.11g net
+    s1_mm = 8.26 * mm_per_g
+    s2_mm = 1.22 * mm_per_g
+    s4_mm = 3.03 * mm_per_g
+
+    gcode = "\n".join([
+        "; filament_density: 1.26,1.26,1.26,1.26",
+        "; filament_diameter: 1.75,1.75,1.75,1.75",
+        "G92 E0; G1 E-500 F1200",  # inline comment must NOT execute G1 E-500
+        "G1 X10 Y200 E15 ; absolute prime line part 1",
+        "G1 X10 Y20 E30 ; absolute prime line part 2 (net 30mm ~ 0.09g before ;VT2)",
+        "G92 E5.0 ; non-zero G92 reset",
+        "G1 X20 E5.0 ; zero delta after non-zero G92",
+        ";VT2 H-1",
+        "M83 ; relative extrusion",
+        f"G1 X50 E{s3_slab_mm:.4f}",
+        "G1 E-.8 F1800",  # abbreviated negative float
+        "G1 E.8 F1800",   # abbreviated positive float cancels retraction
+        f"G1 X60 E{s3_extra_pos_mm:.4f}",
+        f"G1 E-{s3_retract_mm:.4f}",
+        "M620 S0A",
+        "M620.1 E F523 T240",  # flush params, must NOT change tool or break parser
+        "T0",
+        "G92 E0",
+        f"G1 X70 E{s1_mm:.4f}",
+        "M620 S1A",
+        "T1",
+        f"G1 X80 E{s2_mm:.4f}",
+        "M620 S3A",
+        "T3",
+        f"G1 X90 E{s4_mm:.4f}",
+        "M620 S255",  # unload without trailing A
+        "T255",
+        "G1 E500 ; post-unload move must not be attributed",
+    ])
+    parsed = bambu_preflight.parse_gcode_filament_grams(gcode)
+    assert parsed.complete is True
+    assert parsed.observed_slots == [1, 2, 3, 4]
+    assert abs(parsed.grams_by_slot[1] - 8.26) <= 0.05
+    assert abs(parsed.grams_by_slot[2] - 1.22) <= 0.05
+    assert abs(parsed.grams_by_slot[3] - 12.11) <= 0.05
+    assert abs(parsed.grams_by_slot[4] - 3.03) <= 0.05
+
+    # Metadata suffers Bambu Studio 2.9 initial-extruder misattribution: Slot 1 overcounted, Slot 3 undercounted
+    slice_xml = """<config><plate>
+      <metadata key="index" value="1" />
+      <metadata key="prediction" value="10560" />
+      <metadata key="weight" value="24.65" />
+      <filament id="1" type="PLA" color="#FFFFFF" used_g="19.70" />
+      <filament id="2" type="PLA" color="#C12E1F" used_g="1.25" />
+      <filament id="3" type="PLA" color="#0A2989" used_g="0.65" />
+      <filament id="4" type="PLA" color="#FF6A13" used_g="3.05" />
+    </plate></config>"""
+    sliced_3mf = _make_sliced_3mf(tmp_path / "tile.gcode.3mf", slice_xml, plate_gcodes={1: gcode})
+
+    rec = bambu_preflight.extract_reconciled_slot_grams(sliced_3mf)
+    assert rec.source == "gcode_reconciled"
+    assert abs(rec.grams[1] - 8.26) <= 0.05
+    assert abs(rec.grams[3] - 12.11) <= 0.05
+    assert any("Slot 1" in w and "Slot 3" in w for w in rec.warnings)
+
+    # Verify slice gate runway uses reconciled Slot 3 (12.11g * 1.15 = 13.93g > 10g remaining -> BLOCKED)
+    packed_stl = _make_box_stl(tmp_path / "box.stl", 20, 20, 2)
+    packed_3mf = tmp_path / "tile_packed.3mf"
+    _pack_helper(
+        tmp_path,
+        {
+            "preset": "0.24mm Standard @BBL P2S",
+            "objects": [{
+                "name": "tile",
+                "extruder": 1,
+                "transform": "1 0 0 0 1 0 0 0 1 128.0 128.0 0.0",
+                "parts": [{"name": "tile", "source": str(packed_stl), "extruder": 1}],
+            }],
+        },
+        packed_3mf,
+    )
+
+    out_dir = tmp_path / "slice_out"
+    out_dir.mkdir()
+    shutil.copyfile(sliced_3mf, out_dir / "tile_packed.gcode.3mf")
+    # Drop a stale sibling plate_1.gcode that must NOT contaminate mock run
+    (out_dir / "plate_1.gcode").write_text(";VT0\nM83\nG1 E99999\n", encoding="utf-8")
+
+    mock_res = tmp_path / "result.json"
+    mock_res.write_text(json.dumps({
+        "return_code": 0,
+        "warning_message": "",
+        "error_string": "Success.",
+        "sliced_plates": [{
+            "index": 1,
+            "filaments": [
+                {"id": 1, "total_used_g": 19.70},
+                {"id": 2, "total_used_g": 1.25},
+                {"id": 3, "total_used_g": 0.65},
+                {"id": 4, "total_used_g": 3.05},
+            ],
+        }],
+    }), encoding="utf-8")
+    status_file = tmp_path / "status.json"
+    status_file.write_text(json.dumps({
+        "printer": {"model": "P2S", "state": "IDLE"},
+        "ams_slots": [
+            {"slot": 1, "label": "A1", "present": True, "remain_grams": 500.0, "remain_unknown": False},
+            {"slot": 2, "label": "A2", "present": True, "remain_grams": 500.0, "remain_unknown": False},
+            {"slot": 3, "label": "A3", "present": True, "remain_grams": 10.0, "remain_unknown": False},
+            {"slot": 4, "label": "A4", "present": True, "remain_grams": 500.0, "remain_unknown": False},
+        ],
+    }), encoding="utf-8")
+
+    report = bambu_slice_gate.run_slice_gate(
+        input_path=packed_3mf,
+        output_dir=out_dir,
+        skip_cad_receipt=True,
+        check_runway=True,
+        status_file=str(status_file),
+        mock_result_json=mock_res,
+    )
+    assert report["verdict"] == "BLOCKED"
+    assert report["slice_summary"]["gram_source"] == "gcode_reconciled"
+    assert abs(report["slice_summary"]["reconciled_filament_grams"]["3"] - 12.11) <= 0.05
+    assert any("A3" in b or "Slot 3" in b for b in report["blockers"])
+
+
+def test_gcode_parser_h2d_incomplete_and_implausible_never_lower_runway(tmp_path: Path) -> None:
+    # H2D multi-hotend T1001 marks parse incomplete and retains metadata safely
+    h2d_gc = "; filament_density: 1.26,1.26\n; filament_diameter: 1.75,1.75\nM83\nT1001\nG1 E100\n"
+    res_h2d = bambu_preflight.parse_gcode_filament_grams(h2d_gc)
+    assert res_h2d.complete is False
+    assert res_h2d.unsupported_reason is not None
+    rec_h2d = bambu_preflight.reconcile_slot_grams({1: 40.0, 2: 15.0}, res_h2d)
+    assert rec_h2d.source == "slice_metadata_incomplete_gcode"
+    assert rec_h2d.grams == {1: 40.0, 2: 15.0}
+    assert rec_h2d.warnings
+
+    # Implausible tiny gcode total vs metadata must never lower runway requirements
+    tiny_gc = "; filament_density: 1.26,1.26\n; filament_diameter: 1.75,1.75\n;VT0\nM83\nG1 E330\n;VT1\nG1 E660\n"
+    res_tiny = bambu_preflight.parse_gcode_filament_grams(tiny_gc)
+    assert res_tiny.complete is True
+    rec_tiny = bambu_preflight.reconcile_slot_grams({1: 50.0, 2: 1.0}, res_tiny)
+    assert rec_tiny.source == "slice_metadata_guarded"
+    assert rec_tiny.grams[1] >= 50.0
+    assert rec_tiny.grams[2] >= res_tiny.grams_by_slot[2]
+
+
+def test_gcode_parser_counts_arc_fitting_g2_g3_extrusion() -> None:
+    mm_per_g = 1000.0 / (3.141592653589793 * (1.75 / 2.0) ** 2 * 1.26)
+    arc_gc = "\n".join([
+        "; filament_density: 1.26,1.26",
+        "; filament_diameter: 1.75,1.75",
+        ";VT0",
+        "M83",
+        f"G1 X50 Y50 E{80.0 * mm_per_g:.4f}",
+        "M620 S1A",
+        "T1",
+        f"G2 X60 Y60 I5 J0 E{12.0 * mm_per_g:.4f}",
+        f"G3 X50 Y50 I-5 J0 E{8.0 * mm_per_g:.4f}",
+        "M620 S255",
+    ])
+    parsed = bambu_preflight.parse_gcode_filament_grams(arc_gc)
+    assert parsed.complete is True
+    assert abs(parsed.grams_by_slot[1] - 80.0) <= 0.05
+    assert abs(parsed.grams_by_slot[2] - 20.0) <= 0.05
+    rec = bambu_preflight.reconcile_slot_grams({1: 80.0, 2: 20.0}, parsed)
+    assert rec.source == "slice_metadata"
+    assert rec.grams == {1: 80.0, 2: 20.0}
+
+
+def test_multi_plate_selection_rejects_ambiguity_and_selects_explicit_plate(tmp_path: Path) -> None:
+    xml_two = """<config>
+      <plate><metadata key="index" value="1" /><filament id="1" used_g="10.0" /></plate>
+      <plate><metadata key="index" value="2" /><filament id="2" used_g="25.0" /></plate>
+    </config>"""
+    multi_3mf = _make_sliced_3mf(tmp_path / "multi.gcode.3mf", xml_two, plate_pngs=[1, 2])
+
+    with pytest.raises(ValueError, match="Multi-plate"):
+        bambu_preflight.extract_required_grams(multi_3mf)
+
+    g2 = bambu_preflight.extract_required_grams(multi_3mf, plate_index=2)
+    assert g2 == {2: 25.0}
+
+
+def test_guide_render_html_max_embed_bytes_cap_and_fallbacks(tmp_path: Path) -> None:
+    gif = tmp_path / "disc.gif"
+    gif.write_bytes(
+        b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
+    )
+    # 1. Missing ffmpeg degrades cleanly with warning and leaves source untouched
+    fake_mp4 = tmp_path / "big_fake.mp4"
+    orig_bytes = b"\x00\x00\x00\x18ftypmp42" + (b"\xAB" * 20000)
+    fake_mp4.write_bytes(orig_bytes)
+    out_nof = tmp_path / "no_ffmpeg.html"
+    res_nof = bambu_guide.render_html_guide(
+        {"title": "Cap Test", "video": str(fake_mp4)},
+        out_nof,
+        embed_base64=True,
+        max_embed_bytes=12000,
+        ffmpeg_override="",
+    )
+    assert res_nof["verdict"] == "OK"
+    assert res_nof["inline_transcoded"] is False
+    assert res_nof["exceeds_max_embed_bytes"] is True
+    assert any("ffmpeg" in w.lower() for w in res_nof.get("warnings", []))
+    assert fake_mp4.read_bytes() == orig_bytes
+
+    # 2. max_embed_bytes=0 disables auto-transcoding consistently
+    out_dis = tmp_path / "disabled_cap.html"
+    res_dis = bambu_guide.render_html_guide(
+        {"title": "Cap Disabled", "video": str(fake_mp4)},
+        out_dis,
+        embed_base64=True,
+        max_embed_bytes=0,
+    )
+    assert res_dis["inline_transcoded"] is False
+    assert res_dis["exceeds_max_embed_bytes"] is False
+    assert res_dis["max_embed_bytes"] == 0
+
+    # 3. Real ffmpeg auto-transcoding across mixed tabs + repeated video + WebM->MP4 MIME update
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        pytest.skip("ffmpeg not available")
+
+    real_mp4 = tmp_path / "hd_guide.mp4"
+    # Generate a 3-second noisy 960x540 MP4 that is reliably > 150 KB so downscaling shrinks it significantly
+    subprocess_mod = __import__("subprocess")
+    proc = subprocess_mod.run(
+        [
+            ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=960x540:rate=24:duration=3",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "14",
+            str(real_mp4),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0 and real_mp4.is_file()
+    orig_hd_bytes = real_mp4.read_bytes()
+
+    # Budget tight enough to force transcoding but achievable after downscale
+    spec_mixed = {
+        "title": "Stop-Motion Cap Test",
+        "tabs": [
+            {"label": "1. Assemble", "video": str(real_mp4), "do": "Seat flush."},
+            {"label": "2. Repeat", "video": str(real_mp4), "do": "Same clip deduplicated."},
+            {"label": "3. Disconnect", "gif": str(gif), "tone": "warn", "do": "Snap off."},
+        ],
+    }
+    uncompressed_html = tmp_path / "raw_mixed.html"
+    raw_res = bambu_guide.render_html_guide(spec_mixed, uncompressed_html, embed_base64=True, max_embed_bytes=0)
+    target_budget = int(raw_res["bytes"] * 0.70)
+
+    capped_html = tmp_path / "capped_mixed.html"
+    cap_res = bambu_guide.render_html_guide(spec_mixed, capped_html, embed_base64=True, max_embed_bytes=target_budget)
+    assert cap_res["verdict"] == "OK"
+    assert cap_res["inline_transcoded"] is True
+    assert cap_res["bytes"] < raw_res["bytes"]
+    assert cap_res["bytes"] <= target_budget
+    assert cap_res["exceeds_max_embed_bytes"] is False
+    # Original HD MP4 on disk MUST remain completely untouched
+    assert real_mp4.read_bytes() == orig_hd_bytes
+
+    # Impossible budget keeps smallest valid output and flags exceeds_max_embed_bytes
+    tiny_html = tmp_path / "tiny_impossible.html"
+    tiny_res = bambu_guide.render_html_guide(
+        {"title": "Tiny Cap", "video": str(real_mp4)},
+        tiny_html,
+        embed_base64=True,
+        max_embed_bytes=5000,
+    )
+    assert tiny_res["inline_transcoded"] is True
+    assert tiny_res["exceeds_max_embed_bytes"] is True
+    assert tiny_res["bytes"] < len(orig_hd_bytes)
+    assert tiny_res.get("warnings")
+
+    # WebM input transcoded to MP4 updates <source type="video/mp4">
+    real_webm = tmp_path / "clip.webm"
+    p_webm = subprocess_mod.run(
+        [
+            ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=960x540:rate=24:duration=2",
+            "-c:v", "libvpx", "-b:v", "1500k",
+            str(real_webm),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if p_webm.returncode == 0 and real_webm.is_file():
+        webm_html = tmp_path / "webm_capped.html"
+        w_raw = bambu_guide.render_html_guide({"title": "W", "video": str(real_webm)}, tmp_path / "wraw.html", embed_base64=True, max_embed_bytes=0)
+        w_res = bambu_guide.render_html_guide({"title": "W", "video": str(real_webm)}, webm_html, embed_base64=True, max_embed_bytes=int(w_raw["bytes"] * 0.65))
+        if w_res["inline_transcoded"]:
+            txt = webm_html.read_text(encoding="utf-8")
+            assert "data:video/mp4;base64," in txt
+            assert 'type="video/mp4"' in txt
+            assert "data:video/webm;base64," not in txt
