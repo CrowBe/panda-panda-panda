@@ -29,9 +29,16 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 VALID_STATUSES = ("on_hand", "ordered", "empty")
 HEX_RE = re.compile(r"^#[0-9A-F]{6}$")
+SLOT_LABEL_RE = re.compile(r"^(?:[A-Z][1-9]\d*|HT-[A-Z])$")
 DEFAULT_SPOOL_WEIGHT_G = 1000.0
 DEFAULT_LOW_GRAMS = 200.0
 DEFAULT_CRITICAL_GRAMS = 100.0
+SUSPECT_LOW_DROPOUT_THRESHOLD = 2
+ACTIVE_TRAY_STATES = {10, 11, 26, 27}
+AMS_HT_FIRST_ID = 128
+AMS_TYPE_NAMES = {1: "ams", 2: "ams_lite", 3: "ams_2_pro", 4: "ams_ht"}
+AMS_HT_TYPE = 4
+AMS_HT_EXIST_BIT_BASE = 16
 
 
 # Official Bambu Lab filament catalog entries (code -> canonical metadata).
@@ -559,7 +566,74 @@ def load_inventory(path: Path) -> Tuple[Dict[str, Any], bool]:
         if "tags" in entry and entry["tags"] is not None:
             if not isinstance(entry["tags"], list) or not all(isinstance(v, str) for v in entry["tags"]):
                 raise SpoolError(f"Invalid tags for spool {sid!r}; expected list of strings.")
+        if "rfid_uuids" in entry and entry["rfid_uuids"] is not None:
+            if not isinstance(entry["rfid_uuids"], list) or not all(isinstance(v, str) and v.strip() for v in entry["rfid_uuids"]):
+                raise SpoolError(f"Invalid rfid_uuids for spool {sid!r}; expected list of non-empty strings.")
+        if "rfid_dropout_count" in entry and entry["rfid_dropout_count"] is not None:
+            dc = entry["rfid_dropout_count"]
+            if isinstance(dc, bool) or not isinstance(dc, int) or dc < 0:
+                raise SpoolError(f"Invalid rfid_dropout_count {dc!r} for spool {sid!r}; expected non-negative integer.")
+        if "suspect_low" in entry and entry["suspect_low"] is not None:
+            if not isinstance(entry["suspect_low"], bool):
+                raise SpoolError(f"Invalid suspect_low for spool {sid!r}; expected boolean.")
+    if "bay_state" in data and data["bay_state"] is not None:
+        if not isinstance(data["bay_state"], dict):
+            raise SpoolError(f"Spool inventory {path} 'bay_state' field must be a JSON object.")
+        norm_bays: Dict[str, Dict[str, Any]] = {}
+        for raw_label, entry in data["bay_state"].items():
+            if not isinstance(raw_label, str) or not isinstance(entry, dict):
+                raise SpoolError(f"Invalid bay_state entry {raw_label!r} in {path}.")
+            norm_bays[_normalize_slot_label(raw_label)] = entry
+        data["bay_state"] = norm_bays
+    if "logged_jobs" in data and data["logged_jobs"] is not None:
+        if not isinstance(data["logged_jobs"], list) or not all(isinstance(v, str) for v in data["logged_jobs"]):
+            raise SpoolError(f"Spool inventory {path} 'logged_jobs' field must be a list of strings.")
+    if "logged_job_slots" in data and data["logged_job_slots"] is not None:
+        ljs = data["logged_job_slots"]
+        if not isinstance(ljs, dict):
+            raise SpoolError(f"Spool inventory {path} 'logged_job_slots' field must be a JSON object.")
+        for jk, slist in ljs.items():
+            if not isinstance(jk, str) or not isinstance(slist, list) or not all(isinstance(x, int) and not isinstance(x, bool) and x >= 1 for x in slist):
+                raise SpoolError(f"Invalid logged_job_slots entry for {jk!r} in {path}.")
     return data, True
+
+
+def _clean_rfid_id(raw: Any) -> Optional[str]:
+    text = str(raw or "").strip().upper()
+    if not text or all(ch == "0" for ch in text):
+        return None
+    return text
+
+
+def _normalize_slot_label(raw: Any) -> str:
+    text = str(raw or "").strip().upper()
+    if text.isdigit() and int(text) >= 1:
+        return _slot_label_for_index(int(text))
+    if not SLOT_LABEL_RE.fullmatch(text):
+        raise SpoolError(f"Invalid AMS slot label {raw!r}; expected e.g. A1, A4, B1, or HT-A.")
+    return text
+
+
+def _slot_index_for_label(label: str) -> int:
+    norm = _normalize_slot_label(label)
+    if norm.startswith("HT-"):
+        return 100 + (ord(norm[3]) - ord("A"))
+    unit_idx = ord(norm[0]) - ord("A")
+    bay_num = int(norm[1:])
+    return unit_idx * 4 + bay_num
+
+
+def _hex_color_family(hx: Optional[str]) -> Optional[str]:
+    if not hx:
+        return None
+    best_dist = 999.0
+    best_fam: Optional[str] = None
+    for cat in SPOOL_CATALOG.values():
+        d = _rgb_dist(hx, cat["hex"])
+        if d < best_dist:
+            best_dist = d
+            best_fam = cat["color_family"]
+    return best_fam if best_dist <= 65.0 else None
 
 
 def save_inventory(path: Path, data: Dict[str, Any]) -> None:
@@ -709,6 +783,8 @@ def _enrich_spool(
         except ValueError:
             delivery_due = False
     out["delivery_due"] = delivery_due
+    out["rfid_dropout_count"] = int(out.get("rfid_dropout_count") or 0)
+    out["suspect_low"] = bool(out.get("suspect_low", False))
     return _apply_level_metrics(out, low_grams=low_grams, critical_grams=critical_grams)
 
 
@@ -783,17 +859,17 @@ def _load_ams_status(path: Optional[str], live: bool = False, host: Optional[str
 def _extract_ams_bays(
     ams_status: Optional[Dict[str, Any]],
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str]]:
-    """Return (verified_slots, unassigned_slots, all_bay_labels) from a preflight status snapshot."""
+    """Return (present_assigned_slots, unassigned_slots, all_bay_labels) from a preflight status snapshot."""
     if not ams_status:
         return [], [], []
-    verified: List[Dict[str, Any]] = []
+    assigned: List[Dict[str, Any]] = []
     unassigned: List[Dict[str, Any]] = []
     all_bays: List[str] = []
     for idx, raw in enumerate(ams_status.get("ams_slots") or [], start=1):
         if not isinstance(raw, dict):
             continue
         slot_num = int(raw.get("slot") or idx)
-        label = str(raw.get("label") or _slot_label_for_index(slot_num))
+        label = str(raw.get("label") or _slot_label_for_index(slot_num)).upper()
         if label not in all_bays:
             all_bays.append(label)
         if not raw.get("present"):
@@ -801,14 +877,23 @@ def _extract_ams_bays(
         raw_hex = str(raw.get("hex") or "").strip()
         raw_sub = str(raw.get("sub_brand") or "").strip()
         raw_type = str(raw.get("type") or "").strip()
+        rfid_tag_uid = _clean_rfid_id(raw.get("rfid_tag_uid") or raw.get("tag_uid"))
+        rfid_uuid = _clean_rfid_id(raw.get("rfid_uuid") or raw.get("tray_uuid"))
+        tray_id_name = str(raw.get("tray_id_name") or "").strip() or None
         needs_manual = bool(raw.get("needs_manual_assignment", False))
-        # Seated spools needing manual assignment (or lacking both material and color) stay unverified
+        # Seated spools needing manual assignment (or lacking both material and color) stay unassigned
         if needs_manual or not raw_hex or (not raw_sub and not raw_type):
             unassigned.append({
                 "slot": slot_num,
                 "label": label,
                 "present": True,
+                "state": raw.get("state"),
                 "needs_manual_assignment": True,
+                "rfid_verified": False,
+                "rfid_tag_uid": rfid_tag_uid,
+                "rfid_uuid": rfid_uuid,
+                "tray_id_name": tray_id_name,
+                "slot_assignment_source": "unassigned",
                 "reported_hex": raw_hex or None,
                 "reported_material": raw_sub or raw_type or None,
                 "nozzle": raw.get("nozzle"),
@@ -821,7 +906,13 @@ def _extract_ams_bays(
                 "slot": slot_num,
                 "label": label,
                 "present": True,
+                "state": raw.get("state"),
                 "needs_manual_assignment": True,
+                "rfid_verified": False,
+                "rfid_tag_uid": rfid_tag_uid,
+                "rfid_uuid": rfid_uuid,
+                "tray_id_name": tray_id_name,
+                "slot_assignment_source": "unassigned",
                 "reported_hex": raw_hex,
                 "reported_material": raw_sub or raw_type or None,
                 "nozzle": raw.get("nozzle"),
@@ -836,19 +927,32 @@ def _extract_ams_bays(
                     remain = round(rv, 1)
             except (TypeError, ValueError):
                 remain = None
-        verified.append({
+        # Only override rfid_verified when raw MQTT tag_uid/tray_uuid strings are explicitly present (e.g. "0000...");
+        # preserve preflight's explicit rfid_verified decision when normalized rfid_tag_uid/rfid_uuid are None.
+        raw_tag_present = ("tag_uid" in raw and raw.get("tag_uid") is not None) or ("tray_uuid" in raw and raw.get("tray_uuid") is not None)
+        if raw_tag_present:
+            rfid_verified = bool(raw.get("rfid_verified", False) and (rfid_tag_uid or rfid_uuid or tray_id_name))
+        else:
+            rfid_verified = bool(raw.get("rfid_verified", False))
+        src = str(raw.get("slot_assignment_source") or ("rfid" if rfid_verified else "manual"))
+        assigned.append({
             "slot": slot_num,
             "label": label,
             "hex": hx,
             "material": mat,
             "type": raw_type or _base_material(mat),
+            "state": raw.get("state"),
             "remain_grams": remain,
             "remain_unknown": bool(raw.get("remain_unknown", remain is None)),
-            "rfid_verified": bool(raw.get("rfid_verified", False)),
+            "rfid_verified": rfid_verified,
+            "rfid_tag_uid": rfid_tag_uid,
+            "rfid_uuid": rfid_uuid,
+            "tray_id_name": tray_id_name,
+            "slot_assignment_source": src,
             "needs_manual_assignment": False,
             "nozzle": raw.get("nozzle"),
         })
-    return verified, unassigned, all_bays
+    return assigned, unassigned, all_bays
 
 
 def _find_matching_spools_for_slot(
@@ -856,7 +960,19 @@ def _find_matching_spools_for_slot(
     spools: Sequence[Dict[str, Any]],
     include_empty: bool = True,
 ) -> List[Dict[str, Any]]:
-    """Return all compatible matching spools for a slot (exact hex+sub-material tier preferred when unambiguous)."""
+    """Return all compatible matching spools for a slot (exact RFID UUID first, then hex+sub-material)."""
+    s_uuid = _clean_rfid_id(slot.get("rfid_uuid"))
+    if s_uuid:
+        uuid_hits = [
+            sp for sp in spools
+            if sp.get("status", "on_hand") != "ordered"
+            and (include_empty or sp.get("status", "on_hand") != "empty")
+            and s_uuid in {str(u).upper() for u in (sp.get("rfid_uuids") or [])}
+        ]
+        if uuid_hits:
+            uuid_hits.sort(key=lambda sp: (0 if sp.get("status", "on_hand") == "on_hand" else 1, sp["id"]))
+            return uuid_hits
+
     s_hex = slot["hex"]
     s_mat = str(slot.get("material") or "PLA")
     exact_tier: List[Tuple[float, int, Dict[str, Any]]] = []
@@ -888,7 +1004,7 @@ def _find_matching_spools_for_slot(
 
 
 def _match_slot_to_spool(slot: Dict[str, Any], spools: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Find best matching spool record for a live AMS slot (compatible material + exact or close hex)."""
+    """Find best matching spool record for a live AMS slot (RFID UUID or compatible material + close hex)."""
     matches = _find_matching_spools_for_slot(slot, spools, include_empty=True)
     return matches[0] if matches else None
 
@@ -908,43 +1024,244 @@ def _match_slot_to_catalog(slot: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return copy.deepcopy(best[2]) if best else None
 
 
+def _resolve_ams_state(
+    enriched_spools: List[Dict[str, Any]],
+    bay_state: Optional[Dict[str, Dict[str, Any]]],
+    ams_status: Optional[Dict[str, Any]],
+    low_grams: float = DEFAULT_LOW_GRAMS,
+    critical_grams: float = DEFAULT_CRITICAL_GRAMS,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str], List[Dict[str, Any]]]:
+    """Resolve live AMS bays with RFID -> pinned override -> bay-memory recovery -> manual matching.
+
+    Returns (loaded_views, remaining_unassigned_slots, all_reported_bays, bay_diagnostics).
+    """
+    assigned_slots, raw_unassigned, all_bays = _extract_ams_bays(ams_status)
+    by_id = {sp["id"]: sp for sp in enriched_spools}
+    bays_map = bay_state or {}
+    for sp in enriched_spools:
+        sp["loaded_in_slots"] = []
+        sp.pop("loaded_slot_remains", None)
+
+    loaded_out: List[Dict[str, Any]] = []
+    remaining_unassigned: List[Dict[str, Any]] = []
+    diagnostics: List[Dict[str, Any]] = []
+    touched_ids: List[str] = []
+
+    def _attach_spool(rec: Dict[str, Any], label: str, remain_g: Optional[float], from_rfid: bool) -> None:
+        rec["loaded_in_slots"].append(label)
+        rec.setdefault("loaded_slot_remains", []).append(remain_g)
+        if from_rfid and remain_g is not None:
+            rec["remain_source"] = "rfid"
+        if rec["id"] not in touched_ids:
+            touched_ids.append(rec["id"])
+
+    combined = sorted(assigned_slots + raw_unassigned, key=lambda item: (item["slot"], item["label"]))
+    for bay in combined:
+        label = bay["label"]
+        bstate = bays_map.get(label) or {}
+        pin_sid = bstate.get("spool_id") if bstate.get("pinned") else None
+        pin_sp = by_id.get(pin_sid) if pin_sid else None
+        mem_sid = bstate.get("spool_id")
+        mem_sp = by_id.get(mem_sid) if mem_sid else None
+        is_unassigned = bool(bay.get("needs_manual_assignment"))
+        is_rfid = (not is_unassigned) and bool(bay.get("rfid_verified"))
+
+        # 1. Verified RFID tag always wins (and flags if it superseded an old pin)
+        if is_rfid:
+            s_uuid = _clean_rfid_id(bay.get("rfid_uuid"))
+            matched = _match_slot_to_spool(bay, enriched_spools)
+            matched_by_uuid = bool(
+                s_uuid
+                and matched is not None
+                and s_uuid in {str(u).upper() for u in (matched.get("rfid_uuids") or [])}
+            )
+            slot_view = copy.deepcopy(bay)
+            slot_view["resolution_source"] = "rfid"
+            slot_view["matched_by_uuid"] = matched_by_uuid
+            if pin_sp is not None and (matched is None or matched["id"] != pin_sp["id"]):
+                diagnostics.append({
+                    "slot": label,
+                    "code": "pin_superseded_by_rfid",
+                    "pinned_spool_id": pin_sp["id"],
+                    "rfid_spool_id": matched["id"] if matched else None,
+                    "rfid_hex": bay["hex"],
+                    "message": f"Bay {label} pin ({pin_sp['id']}) was superseded by verified RFID spool {matched['id'] if matched else bay['hex']}.",
+                })
+            if matched is not None:
+                _attach_spool(by_id[matched["id"]], label, bay["remain_grams"], from_rfid=True)
+                slot_view["spool_id"] = matched["id"]
+                slot_view["name"] = matched["name"]
+                slot_view["brand"] = matched.get("brand")
+            else:
+                cat = _match_slot_to_catalog(bay)
+                slot_view["spool_id"] = None
+                slot_view["name"] = cat["name"] if cat else f"{bay['material']} ({bay['hex']})"
+                slot_view["brand"] = cat["brand"] if cat else None
+            loaded_out.append(slot_view)
+            continue
+
+        # 2. Explicit user pin overrides unverified manual or dropped/unassigned bays
+        if pin_sp is not None:
+            reported_hex = bay.get("hex") if not is_unassigned else bay.get("reported_hex")
+            reported_mat = bay.get("material") if not is_unassigned else bay.get("reported_material")
+            norm_rep_hex = None
+            if reported_hex:
+                try:
+                    norm_rep_hex = normalize_hex(reported_hex)
+                except SpoolError:
+                    norm_rep_hex = None
+            color_mismatch = bool(norm_rep_hex and _rgb_dist(norm_rep_hex, pin_sp["hex"]) > 18.0)
+            slot_view = {
+                "slot": bay["slot"],
+                "label": label,
+                "hex": pin_sp["hex"],
+                "material": pin_sp["material"],
+                "type": _base_material(pin_sp["material"]),
+                "state": bay.get("state"),
+                "remain_grams": None,
+                "remain_unknown": True,
+                "rfid_verified": False,
+                "rfid_tag_uid": None,
+                "rfid_uuid": None,
+                "tray_id_name": None,
+                "slot_assignment_source": "pinned",
+                "resolution_source": "pinned",
+                "pinned": True,
+                "pin_note": bstate.get("pin_note"),
+                "needs_manual_assignment": is_unassigned,
+                "reported_hex": norm_rep_hex or reported_hex,
+                "reported_material": reported_mat,
+                "ams_color_mismatch": color_mismatch,
+                "nozzle": bay.get("nozzle"),
+                "spool_id": pin_sp["id"],
+                "name": pin_sp["name"],
+                "brand": pin_sp.get("brand"),
+            }
+            _attach_spool(pin_sp, label, None, from_rfid=False)
+            loaded_out.append(slot_view)
+            reported_desc = "unassigned" if is_unassigned else f"manual {slot_view['reported_hex'] or 'unknown'}"
+            diagnostics.append({
+                "slot": label,
+                "code": "pinned_slot_override",
+                "spool_id": pin_sp["id"],
+                "reported_hex": slot_view["reported_hex"],
+                "ams_color_mismatch": color_mismatch,
+                "message": f"Bay {label} pinned to {pin_sp['id']} ({pin_sp['name']}); printer reports {reported_desc} without RFID.",
+            })
+            continue
+
+        # 3. Unassigned bay (dropped off rollers / RFID read failed) -> recover from bay memory if known
+        if is_unassigned:
+            if mem_sp is not None:
+                slot_view = {
+                    "slot": bay["slot"],
+                    "label": label,
+                    "hex": mem_sp["hex"],
+                    "material": mem_sp["material"],
+                    "type": _base_material(mem_sp["material"]),
+                    "state": bay.get("state"),
+                    "remain_grams": None,
+                    "remain_unknown": True,
+                    "rfid_verified": False,
+                    "rfid_tag_uid": None,
+                    "rfid_uuid": None,
+                    "tray_id_name": None,
+                    "slot_assignment_source": "unassigned",
+                    "resolution_source": "bay_memory",
+                    "recovered_from_bay_memory": True,
+                    "needs_manual_assignment": True,
+                    "reported_hex": bay.get("reported_hex"),
+                    "reported_material": bay.get("reported_material"),
+                    "nozzle": bay.get("nozzle"),
+                    "spool_id": mem_sp["id"],
+                    "name": mem_sp["name"],
+                    "brand": mem_sp.get("brand"),
+                }
+                _attach_spool(mem_sp, label, None, from_rfid=False)
+                loaded_out.append(slot_view)
+                diagnostics.append({
+                    "slot": label,
+                    "code": "rfid_dropout_recovered",
+                    "spool_id": mem_sp["id"],
+                    "rfid_dropout_count": int(mem_sp.get("rfid_dropout_count") or 0),
+                    "suspect_low": bool(mem_sp.get("suspect_low", False)),
+                    "message": (
+                        f"Bay {label} lost RFID/assignment; recovered last known spool {mem_sp['id']} "
+                        f"({mem_sp['name']}) from bay memory. Check if the spool bounced off the rollers or is nearly empty."
+                    ),
+                })
+            else:
+                remaining_unassigned.append(bay)
+            continue
+
+        # 4. Unverified manual bay (e.g. RFID died -> manual profile, or touchscreen color picked manually)
+        mem_matches_bay = (
+            mem_sp is not None
+            and _materials_compatible(bay["material"], mem_sp["material"])
+            and _rgb_dist(bay["hex"], mem_sp["hex"]) <= 18.0
+        )
+        matched = mem_sp if mem_matches_bay else _match_slot_to_spool(bay, enriched_spools)
+        slot_view = copy.deepcopy(bay)
+        if matched is not None:
+            _attach_spool(by_id[matched["id"]], label, bay["remain_grams"], from_rfid=False)
+            slot_view["spool_id"] = matched["id"]
+            slot_view["name"] = matched["name"]
+            slot_view["brand"] = matched.get("brand")
+            had_prior_rfid = bool(mem_matches_bay and bstate.get("rfid_uuid"))
+            slot_view["resolution_source"] = "bay_memory" if mem_matches_bay else "manual_matched"
+            diagnostics.append({
+                "slot": label,
+                "code": "rfid_lost_manual_fallback" if had_prior_rfid else "rfid_unverified",
+                "spool_id": matched["id"],
+                "rfid_dropout_count": int(matched.get("rfid_dropout_count") or 0),
+                "suspect_low": bool(matched.get("suspect_low", False)),
+                "message": (
+                    f"Bay {label} ({matched['id']} {matched['name']}) is not reading RFID (remain unknown); "
+                    + ("previously had RFID tag - spool may have bounced off rollers or be nearly empty."
+                       if had_prior_rfid else "using manual bay assignment.")
+                ),
+            })
+        else:
+            cat = _match_slot_to_catalog(bay)
+            slot_view["spool_id"] = None
+            slot_view["name"] = cat["name"] if cat else f"{bay['material']} ({bay['hex']})"
+            slot_view["brand"] = cat["brand"] if cat else None
+            slot_view["resolution_source"] = "unverified_manual"
+            diagnostics.append({
+                "slot": label,
+                "code": "unverified_manual_bay",
+                "reported_hex": bay["hex"],
+                "reported_material": bay["material"],
+                "catalog_guess": cat["id"] if cat else None,
+                "message": (
+                    f"Bay {label} reports unverified manual color {bay['hex']} ({bay['material']}) not in inventory. "
+                    f"Run 'pin-slot --slot {label} --id <spool_id>' if the touchscreen color is wrong, "
+                    f"or 'sync-ams --trust-manual' / 'add' if this is genuinely a new spool."
+                ),
+            })
+        loaded_out.append(slot_view)
+
+    for sid in touched_ids:
+        _apply_level_metrics(by_id[sid], low_grams=low_grams, critical_grams=critical_grams)
+    return loaded_out, remaining_unassigned, all_bays, diagnostics
+
+
 def _annotate_loaded_slots(
     enriched_spools: List[Dict[str, Any]],
     live_slots: List[Dict[str, Any]],
     low_grams: float = DEFAULT_LOW_GRAMS,
     critical_grams: float = DEFAULT_CRITICAL_GRAMS,
 ) -> List[Dict[str, Any]]:
-    """Attach loaded_in_slots[] (and summed multi-bay live RFID remain_grams) to enriched spools."""
-    by_id = {sp["id"]: sp for sp in enriched_spools}
-    for sp in enriched_spools:
-        sp["loaded_in_slots"] = []
-        sp.pop("loaded_slot_remains", None)
-    live_out: List[Dict[str, Any]] = []
-    touched_ids: List[str] = []
-    for slot in live_slots:
-        matched = _match_slot_to_spool(slot, enriched_spools)
-        slot_view = copy.deepcopy(slot)
-        if matched is not None:
-            rec = by_id[matched["id"]]
-            rec["loaded_in_slots"].append(slot["label"])
-            remains_list = rec.setdefault("loaded_slot_remains", [])
-            remains_list.append(slot["remain_grams"])
-            if slot["remain_grams"] is not None:
-                rec["remain_source"] = "rfid"
-            if matched["id"] not in touched_ids:
-                touched_ids.append(matched["id"])
-            slot_view["spool_id"] = matched["id"]
-            slot_view["name"] = matched["name"]
-            slot_view["brand"] = matched.get("brand")
-        else:
-            cat = _match_slot_to_catalog(slot)
-            slot_view["spool_id"] = None
-            slot_view["name"] = cat["name"] if cat else f"{slot['material']} ({slot['hex']})"
-            slot_view["brand"] = cat["brand"] if cat else None
-        live_out.append(slot_view)
-    for sid in touched_ids:
-        _apply_level_metrics(by_id[sid], low_grams=low_grams, critical_grams=critical_grams)
-    return live_out
+    """Backward-compatible wrapper around _resolve_ams_state for plain slot lists."""
+    pseudo = {"ams_slots": [{**s, "present": True} for s in live_slots]}
+    loaded_out, _, _, _ = _resolve_ams_state(
+        enriched_spools,
+        bay_state={},
+        ams_status=pseudo,
+        low_grams=low_grams,
+        critical_grams=critical_grams,
+    )
+    return loaded_out
 
 
 def cmd_catalog(args: argparse.Namespace) -> Dict[str, Any]:
@@ -977,8 +1294,13 @@ def cmd_inventory(args: argparse.Namespace) -> Dict[str, Any]:
     today = datetime.date.fromisoformat(_validate_iso_date(args.today)) if args.today else datetime.date.today()
     enriched = [_enrich_spool(sp, today=today, low_grams=low_g, critical_grams=crit_g) for sp in data["spools"]]
     ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host)
-    live_slots, unassigned_slots, _ = _extract_ams_bays(ams_status)
-    loaded_views = _annotate_loaded_slots(enriched, live_slots, low_grams=low_g, critical_grams=crit_g)
+    loaded_views, unassigned_slots, _, bay_diagnostics = _resolve_ams_state(
+        enriched,
+        bay_state=data.get("bay_state"),
+        ams_status=ams_status,
+        low_grams=low_g,
+        critical_grams=crit_g,
+    )
 
     if args.status != "all":
         filtered = [sp for sp in enriched if sp["status"] == args.status]
@@ -992,6 +1314,7 @@ def cmd_inventory(args: argparse.Namespace) -> Dict[str, Any]:
     empty = [sp for sp in enriched if sp["status"] == "empty"]
     due_ids = [sp["id"] for sp in ordered if sp["delivery_due"]]
     low_ids = [sp["id"] for sp in enriched if sp["is_low"]]
+    suspect_low_ids = [sp["id"] for sp in on_hand if sp.get("suspect_low") and not sp["is_low"]]
     critical_ids = [sp["id"] for sp in enriched if sp["level"] in ("critical", "empty")]
     unknown_ids = [sp["id"] for sp in on_hand if sp["level"] == "unknown"]
 
@@ -1009,13 +1332,17 @@ def cmd_inventory(args: argparse.Namespace) -> Dict[str, Any]:
             "ordered": len(ordered),
             "empty": len(empty),
             "low": len(low_ids),
+            "suspect_low": len(suspect_low_ids),
             "critical": len(critical_ids),
             "unknown_remain": len(unknown_ids),
             "delivery_due": len(due_ids),
             "unassigned_ams_slots": len(unassigned_slots),
         },
         "low_spool_ids": low_ids,
+        "suspect_low_spool_ids": suspect_low_ids,
         "delivery_due_ids": due_ids,
+        "bay_state": data.get("bay_state") or {},
+        "bay_diagnostics": bay_diagnostics,
         "loaded_slots": loaded_views,
         "unassigned_slots": unassigned_slots,
         "spools": filtered,
@@ -1037,6 +1364,8 @@ def cmd_add(args: argparse.Namespace) -> Dict[str, Any]:
         raise SpoolError("--spool-weight-g must be a finite number > 0.")
     if args.status == "on_hand" and args.qty == 0:
         raise SpoolError("on_hand spools must have --qty >= 1.")
+    if getattr(args, "suspect_low", False) and getattr(args, "clear_suspect_low", False):
+        raise SpoolError("Pass only one of --suspect-low or --clear-suspect-low.")
     arrives_iso = _validate_iso_date(args.arrives) if args.arrives else None
     hex_val = normalize_hex(args.hex) if args.hex else None
 
@@ -1085,10 +1414,17 @@ def cmd_add(args: argparse.Namespace) -> Dict[str, Any]:
         if args.remain_grams is not None:
             existing["remain_grams"] = round(float(args.remain_grams), 1)
             existing["remain_source"] = "manual"
+            if float(args.remain_grams) > DEFAULT_LOW_GRAMS and not getattr(args, "suspect_low", False):
+                existing["suspect_low"] = False
         if args.spool_weight_g is not None:
             existing["spool_weight_g"] = round(float(args.spool_weight_g), 1)
         if args.notes:
             existing["notes"] = args.notes.strip()
+        if getattr(args, "suspect_low", False):
+            existing["suspect_low"] = True
+        elif getattr(args, "clear_suspect_low", False):
+            existing["suspect_low"] = False
+            existing["rfid_dropout_count"] = 0
         if arrives_iso:
             existing["arrives"] = arrives_iso
         if args.status:
@@ -1171,6 +1507,11 @@ def cmd_remove(args: argparse.Namespace) -> Dict[str, Any]:
             raise SpoolError(f"Spool {args.id!r} not found in {inv_path}.")
         removed_id = target["id"]
         data["spools"] = [sp for sp in spools if sp["id"] != removed_id]
+        bay_state = data.get("bay_state")
+        if isinstance(bay_state, dict):
+            stale_bays = [lbl for lbl, ent in bay_state.items() if ent.get("spool_id") == removed_id]
+            for lbl in stale_bays:
+                del bay_state[lbl]
         save_inventory(inv_path, data)
 
     return {
@@ -1180,31 +1521,248 @@ def cmd_remove(args: argparse.Namespace) -> Dict[str, Any]:
     }
 
 
+def cmd_pin_slot(args: argparse.Namespace) -> Dict[str, Any]:
+    """Pin an AMS bay to a specific owned spool when RFID fails or touchscreen color is wrong."""
+    inv_path = Path(args.file) if args.file else default_inventory_path()
+    label = _normalize_slot_label(args.slot)
+    if bool(args.clear) == bool(args.id):
+        raise SpoolError("Specify either --id <spool_id> OR --clear.")
+    today_iso = _today_iso()
+
+    with _inventory_lock(inv_path):
+        data, exists = load_inventory(inv_path)
+        if not exists:
+            raise SpoolError(f"Spool inventory not found at {inv_path}.")
+        bay_state = data.setdefault("bay_state", {})
+
+        if args.clear:
+            prev = bay_state.get(label)
+            if isinstance(prev, dict):
+                prev["pinned"] = False
+                prev.pop("pin_note", None)
+                prev.pop("pinned_date", None)
+                if not prev.get("rfid_uuid") and not prev.get("spool_id"):
+                    del bay_state[label]
+            save_inventory(inv_path, data)
+            return {
+                "verdict": "OK",
+                "action": "cleared",
+                "slot": label,
+                "inventory_path": str(inv_path),
+            }
+
+        target = _find_spool(data["spools"], args.id)
+        if target is None:
+            raise SpoolError(f"Spool {args.id!r} not found in {inv_path}. Add it first with 'add'.")
+        if target.get("status") == "ordered":
+            raise SpoolError(f"Spool {target['id']!r} is still ordered; mark it arrived before pinning to {label}.")
+        if target.get("status") == "empty" or int(target.get("qty", 1)) == 0:
+            target["status"] = "on_hand"
+            if int(target.get("qty", 0)) == 0:
+                target["qty"] = 1
+
+        entry = dict(bay_state.get(label) or {})
+        entry["spool_id"] = target["id"]
+        entry["pinned"] = True
+        entry["pinned_date"] = today_iso
+        if args.notes:
+            entry["pin_note"] = args.notes.strip()
+        elif "pin_note" not in entry:
+            entry.pop("pin_note", None)
+        bay_state[label] = entry
+        save_inventory(inv_path, data)
+
+    return {
+        "verdict": "OK",
+        "action": "pinned",
+        "slot": label,
+        "spool_id": target["id"],
+        "spool_name": target.get("name"),
+        "hex": target.get("hex"),
+        "pin_note": entry.get("pin_note"),
+        "inventory_path": str(inv_path),
+    }
+
+
+def _record_rfid_uuid(sp: Dict[str, Any], rfid_uuid: Optional[str]) -> bool:
+    """Append rfid_uuid to sp['rfid_uuids'] if non-empty. Returns True if this is a brand-new UUID for sp."""
+    clean = _clean_rfid_id(rfid_uuid)
+    if not clean:
+        return False
+    existing = [str(u).upper() for u in (sp.get("rfid_uuids") or []) if _clean_rfid_id(u)]
+    is_new = clean not in existing
+    if is_new:
+        existing.append(clean)
+    sp["rfid_uuids"] = existing
+    return is_new
+
+
 def cmd_sync_ams(args: argparse.Namespace) -> Dict[str, Any]:
     inv_path = Path(args.file) if args.file else default_inventory_path()
     if not args.ams_status and not args.live:
         raise SpoolError("Pass --ams-status <status.json> or --live to sync from your printer.")
     ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host)
-    live_slots, unassigned_slots, _ = _extract_ams_bays(ams_status)
+    assigned_slots, raw_unassigned, all_reported_bays = _extract_ams_bays(ams_status)
+    trust_manual = bool(getattr(args, "trust_manual", False))
     today_iso = _today_iso()
 
     added_ids: List[str] = []
     updated_ids: List[str] = []
+    skipped_unverified_manual: List[Dict[str, Any]] = []
+    dropout_events: List[Dict[str, Any]] = []
 
     with _inventory_lock(inv_path):
         data, _ = load_inventory(inv_path)
         spools = data["spools"]
+        bay_state = data.setdefault("bay_state", {})
+        by_id = {sp["id"]: sp for sp in spools}
+
         # Clear previous live slot tags before applying the current snapshot
         for sp in spools:
             sp.pop("last_seen_slots", None)
             sp.pop("last_seen_slot", None)
 
-        for slot in live_slots:
-            matched = _match_slot_to_spool(slot, spools)
-            if matched is None:
+        seated_labels = set()
+
+        def _tag_last_seen(sp_rec: Dict[str, Any], label: str) -> None:
+            slots_seen = list(sp_rec.get("last_seen_slots") or [])
+            if label not in slots_seen:
+                slots_seen.append(label)
+            sp_rec["last_seen_slots"] = slots_seen
+            sp_rec["last_seen_date"] = today_iso
+            if sp_rec["id"] not in updated_ids and sp_rec["id"] not in added_ids:
+                updated_ids.append(sp_rec["id"])
+
+        def _register_dropout(sp_rec: Dict[str, Any], bstate: Dict[str, Any], label: str, new_state: str) -> None:
+            if bstate.get("last_state") == "rfid":
+                bstate["rfid_dropout_count"] = int(bstate.get("rfid_dropout_count") or 0) + 1
+                sp_rec["rfid_dropout_count"] = int(sp_rec.get("rfid_dropout_count") or 0) + 1
+                if sp_rec["rfid_dropout_count"] >= SUSPECT_LOW_DROPOUT_THRESHOLD:
+                    rg = sp_rec.get("remain_grams")
+                    if rg is None or float(rg) <= DEFAULT_LOW_GRAMS:
+                        sp_rec["suspect_low"] = True
+                dropout_events.append({
+                    "slot": label,
+                    "spool_id": sp_rec["id"],
+                    "kind": new_state,
+                    "rfid_dropout_count": sp_rec["rfid_dropout_count"],
+                    "suspect_low": bool(sp_rec.get("suspect_low", False)),
+                })
+            bstate["last_state"] = new_state
+            bstate["last_seen_date"] = today_iso
+
+        # 1. Process seated slots that report color + material
+        for slot in assigned_slots:
+            label = slot["label"]
+            seated_labels.add(label)
+            bstate = dict(bay_state.get(label) or {})
+            pin_sid = bstate.get("spool_id") if bstate.get("pinned") else None
+            pin_sp = by_id.get(pin_sid) if pin_sid else None
+
+            if slot["rfid_verified"]:
+                matched = _match_slot_to_spool(slot, spools)
+                if matched is None:
+                    cat = _match_slot_to_catalog(slot)
+                    if cat and not any(sp["id"] == cat["id"] for sp in spools):
+                        new_sp: Dict[str, Any] = {
+                            "id": cat["id"],
+                            "code": cat["code"],
+                            "brand": cat["brand"],
+                            "material": cat["material"],
+                            "name": cat["name"],
+                            "hex": slot["hex"],
+                            "qty": 1,
+                            "status": "on_hand",
+                        }
+                    else:
+                        base_slug = f"ams_{_slugify(slot['material'])}_{slot['hex'].lstrip('#').lower()}"
+                        cand_id = base_slug
+                        suffix = 2
+                        while any(sp["id"] == cand_id for sp in spools):
+                            cand_id = f"{base_slug}_{suffix}"
+                            suffix += 1
+                        new_sp = {
+                            "id": cand_id,
+                            "brand": "Bambu Lab",
+                            "material": slot["material"],
+                            "name": cat["name"] if cat else f"{slot['material']} {slot['hex']}",
+                            "hex": slot["hex"],
+                            "qty": 1,
+                            "status": "on_hand",
+                        }
+                    spools.append(new_sp)
+                    by_id[new_sp["id"]] = new_sp
+                    added_ids.append(new_sp["id"])
+                    matched = new_sp
+                else:
+                    if matched.get("status") != "on_hand":
+                        matched["status"] = "on_hand"
+                    if matched.get("qty", 1) == 0:
+                        matched["qty"] = 1
+
+                is_new_uuid = _record_rfid_uuid(matched, slot.get("rfid_uuid"))
+                if slot["remain_grams"] is not None:
+                    matched["remain_grams"] = slot["remain_grams"]
+                    matched["remain_source"] = "rfid"
+                    # A fresh physical RFID spool with healthy weight clears old dropout alerts
+                    if is_new_uuid and float(slot["remain_grams"]) > DEFAULT_LOW_GRAMS:
+                        matched["suspect_low"] = False
+                        matched["rfid_dropout_count"] = 0
+                _tag_last_seen(matched, label)
+
+                # Clear stale pin if a different verified RFID spool is physically seated
+                if pin_sp is not None and pin_sp["id"] != matched["id"]:
+                    bstate["pinned"] = False
+                    bstate.pop("pin_note", None)
+                    bstate.pop("pinned_date", None)
+                bstate["spool_id"] = matched["id"]
+                bstate["last_state"] = "rfid"
+                bstate["last_seen_date"] = today_iso
+                bstate["last_verified_date"] = today_iso
+                if slot.get("rfid_uuid"):
+                    bstate["rfid_uuid"] = slot["rfid_uuid"]
+                if slot.get("rfid_tag_uid"):
+                    bstate["rfid_tag_uid"] = slot["rfid_tag_uid"]
+                if slot.get("tray_id_name"):
+                    bstate["tray_id_name"] = slot["tray_id_name"]
+                if slot["remain_grams"] is not None:
+                    bstate["last_rfid_remain_grams"] = slot["remain_grams"]
+                bay_state[label] = bstate
+                continue
+
+            # Unverified manual slot: honor explicit user pin first
+            if pin_sp is not None:
+                _tag_last_seen(pin_sp, label)
+                bstate["last_state"] = "pinned"
+                bstate["last_seen_date"] = today_iso
+                bay_state[label] = bstate
+                continue
+
+            # Unverified manual slot: match owned spool (preferring bay memory if color+material agree)
+            mem_sp = by_id.get(bstate.get("spool_id")) if bstate.get("spool_id") else None
+            mem_matches = (
+                mem_sp is not None
+                and _materials_compatible(slot["material"], mem_sp.get("material", "PLA"))
+                and _rgb_dist(slot["hex"], mem_sp["hex"]) <= 18.0
+            )
+            matched = mem_sp if mem_matches else _match_slot_to_spool(slot, spools)
+            if matched is not None:
+                if matched.get("status") != "on_hand":
+                    matched["status"] = "on_hand"
+                if matched.get("qty", 1) == 0:
+                    matched["qty"] = 1
+                _tag_last_seen(matched, label)
+                if bstate.get("spool_id") == matched["id"] and bstate.get("last_state") == "rfid":
+                    _register_dropout(matched, bstate, label, "dropped_manual")
+                else:
+                    bstate["spool_id"] = matched["id"]
+                    bstate["last_state"] = "manual"
+                    bstate["last_seen_date"] = today_iso
+                bay_state[label] = bstate
+            elif trust_manual:
                 cat = _match_slot_to_catalog(slot)
                 if cat and not any(sp["id"] == cat["id"] for sp in spools):
-                    new_sp: Dict[str, Any] = {
+                    new_sp = {
                         "id": cat["id"],
                         "code": cat["code"],
                         "brand": cat["brand"],
@@ -1223,49 +1781,77 @@ def cmd_sync_ams(args: argparse.Namespace) -> Dict[str, Any]:
                         suffix += 1
                     new_sp = {
                         "id": cand_id,
-                        "brand": "Bambu Lab" if slot["rfid_verified"] else "Unknown",
+                        "brand": "Unknown",
                         "material": slot["material"],
                         "name": cat["name"] if cat else f"{slot['material']} {slot['hex']}",
                         "hex": slot["hex"],
                         "qty": 1,
                         "status": "on_hand",
                     }
-                new_sp["last_seen_slots"] = [slot["label"]]
-                new_sp["last_seen_date"] = today_iso
-                if slot["remain_grams"] is not None:
-                    new_sp["remain_grams"] = slot["remain_grams"]
-                    new_sp["remain_source"] = "rfid"
                 spools.append(new_sp)
+                by_id[new_sp["id"]] = new_sp
                 added_ids.append(new_sp["id"])
+                _tag_last_seen(new_sp, label)
+                bstate["spool_id"] = new_sp["id"]
+                bstate["last_state"] = "manual"
+                bstate["last_seen_date"] = today_iso
+                bay_state[label] = bstate
             else:
-                if matched.get("status") != "on_hand":
-                    matched["status"] = "on_hand"
-                if matched.get("qty", 1) == 0:
-                    matched["qty"] = 1
-                slots_seen = list(matched.get("last_seen_slots") or [])
-                if slot["label"] not in slots_seen:
-                    slots_seen.append(slot["label"])
-                matched["last_seen_slots"] = slots_seen
-                matched["last_seen_date"] = today_iso
-                if slot["remain_grams"] is not None:
-                    matched["remain_grams"] = slot["remain_grams"]
-                    matched["remain_source"] = "rfid"
-                if matched["id"] not in updated_ids:
-                    updated_ids.append(matched["id"])
+                if not bstate.get("pinned") and label in bay_state:
+                    del bay_state[label]
+                skipped_unverified_manual.append({
+                    "slot": slot["slot"],
+                    "label": label,
+                    "hex": slot["hex"],
+                    "material": slot["material"],
+                    "reason": "unverified_manual_not_in_inventory",
+                })
 
+        # 2. Process unassigned seated slots (e.g. spool dropped off rollers mid-print)
+        for u_slot in raw_unassigned:
+            label = u_slot["label"]
+            seated_labels.add(label)
+            bstate = dict(bay_state.get(label) or {})
+            mem_sp = by_id.get(bstate.get("spool_id")) if bstate.get("spool_id") else None
+            if mem_sp is not None:
+                _tag_last_seen(mem_sp, label)
+                if bstate.get("pinned"):
+                    bstate["last_state"] = "pinned"
+                    bstate["last_seen_date"] = today_iso
+                else:
+                    _register_dropout(mem_sp, bstate, label, "dropped_blank")
+                bay_state[label] = bstate
+
+        # 3. Physically empty bays (present=False) clear unpinned bay memory so stale spools never carry over
+        for label in all_reported_bays:
+            if label not in seated_labels and label in bay_state:
+                if not bay_state[label].get("pinned"):
+                    del bay_state[label]
+
+        if not bay_state:
+            data.pop("bay_state", None)
         save_inventory(inv_path, data)
         enriched = [_enrich_spool(sp) for sp in data["spools"]]
-        loaded_views = _annotate_loaded_slots(enriched, live_slots)
+        loaded_views, remaining_unassigned, _, bay_diagnostics = _resolve_ams_state(
+            enriched,
+            bay_state=data.get("bay_state"),
+            ams_status=ams_status,
+        )
 
+    synced_count = sum(1 for lv in loaded_views if lv.get("spool_id") is not None)
     return {
         "verdict": "OK",
         "inventory_path": str(inv_path),
-        "synced_slots": len(live_slots),
-        "skipped_unassigned_slots": len(unassigned_slots),
+        "synced_slots": synced_count,
+        "skipped_unassigned_slots": len(remaining_unassigned),
+        "skipped_unverified_manual_slots": len(skipped_unverified_manual),
         "added_ids": added_ids,
         "updated_ids": updated_ids,
+        "dropout_events": dropout_events,
+        "bay_diagnostics": bay_diagnostics,
         "loaded_slots": loaded_views,
-        "unassigned_slots": unassigned_slots,
+        "unassigned_slots": remaining_unassigned,
+        "skipped_manual_slots": skipped_unverified_manual,
     }
 
 
@@ -1278,15 +1864,28 @@ def _filament_group_key(sp: Dict[str, Any]) -> Tuple[str, str]:
 
 
 def cmd_low(args: argparse.Namespace) -> Dict[str, Any]:
-    """Report low, critical, empty, and unknown-weight spools plus a deduplicated reorder list."""
+    """Report critical, low, suspect-low (roller/RFID dropouts), and unknown spools plus a deduplicated reorder list."""
     low_g, crit_g = _validate_thresholds(args.low_grams, args.critical_grams)
     inv_path = Path(args.file) if args.file else default_inventory_path()
     data, exists = load_inventory(inv_path)
     today = datetime.date.fromisoformat(_validate_iso_date(args.today)) if args.today else datetime.date.today()
     enriched = [_enrich_spool(sp, today=today, low_grams=low_g, critical_grams=crit_g) for sp in data["spools"]]
     ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host)
-    live_slots, unassigned_slots, _ = _extract_ams_bays(ams_status)
-    _annotate_loaded_slots(enriched, live_slots, low_grams=low_g, critical_grams=crit_g)
+    loaded_views, unassigned_slots, _, bay_diagnostics = _resolve_ams_state(
+        enriched,
+        bay_state=data.get("bay_state"),
+        ams_status=ams_status,
+        low_grams=low_g,
+        critical_grams=crit_g,
+    )
+    live_healthy_rfid_ids = {
+        lv["spool_id"]
+        for lv in loaded_views
+        if lv.get("spool_id")
+        and lv.get("rfid_verified")
+        and lv.get("remain_grams") is not None
+        and float(lv["remain_grams"]) > low_g
+    }
 
     # Group all inventory records by filament key so replenished stock & duplicates are evaluated together
     groups: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
@@ -1307,7 +1906,18 @@ def cmd_low(args: argparse.Namespace) -> Dict[str, Any]:
             "remain_pct": sp.get("remain_pct"),
             "remain_source": sp.get("remain_source"),
             "level": sp["level"],
+            "rfid_dropout_count": int(sp.get("rfid_dropout_count") or 0),
+            "suspect_low": bool(sp.get("suspect_low", False)),
         }
+
+    def _is_active_suspect_low(sp: Dict[str, Any]) -> bool:
+        if sp["status"] != "on_hand" or sp["is_low"] or not sp.get("suspect_low"):
+            return False
+        if sp["id"] in live_healthy_rfid_ids:
+            return False
+        if sp.get("remain_source") == "manual" and sp.get("remain_grams") is not None and float(sp["remain_grams"]) > low_g:
+            return False
+        return True
 
     critical_list = sorted(
         [sp for sp in enriched if sp["level"] in ("critical", "empty")],
@@ -1317,48 +1927,72 @@ def cmd_low(args: argparse.Namespace) -> Dict[str, Any]:
         [sp for sp in enriched if sp["level"] == "low"],
         key=lambda sp: (sp["total_remain_grams"] if sp["total_remain_grams"] is not None else 999999.0, sp["id"]),
     )
+    suspect_low_ids = {sp["id"] for sp in enriched if _is_active_suspect_low(sp)}
+    suspect_low_list = sorted(
+        [sp for sp in enriched if sp["id"] in suspect_low_ids],
+        key=lambda sp: (-int(sp.get("rfid_dropout_count") or 0), sp["id"]),
+    )
     healthy_list = sorted(
-        [sp for sp in enriched if sp["level"] == "ok"],
+        [sp for sp in enriched if sp["level"] == "ok" and sp["id"] not in suspect_low_ids],
         key=lambda sp: (sp["total_remain_grams"] if sp["total_remain_grams"] is not None else 999999.0, sp["id"]),
     )
-    unknown_list = [sp for sp in enriched if sp["level"] == "unknown"]
+    unknown_list = [sp for sp in enriched if sp["level"] == "unknown" and sp["id"] not in suspect_low_ids]
 
     reorder_list: List[Dict[str, Any]] = []
     already_ordered_low_ids: List[str] = []
     replenished_low_ids: List[str] = []
     seen_group_keys = set()
 
-    for sp in critical_list + low_list:
+    for sp in critical_list + low_list + suspect_low_list:
         gkey = _filament_group_key(sp)
         if gkey in seen_group_keys:
             continue
         seen_group_keys.add(gkey)
         members = groups[gkey]
         has_ordered = any(m["status"] == "ordered" for m in members)
-        low_members = [m for m in members if m["is_low"]]
+        flagged_members = [m for m in members if m["is_low"] or m["id"] in suspect_low_ids]
         on_hand_members = [m for m in members if m["status"] == "on_hand"]
-        # Sum known stock across all non-ordered records for this filament
-        known_total = round(
-            sum(float(m["total_remain_grams"]) for m in members if m["status"] != "ordered" and m["total_remain_grams"] is not None),
-            1,
-        )
-        has_unknown_on_hand = any(m["total_remain_grams"] is None for m in on_hand_members)
+        # For suspect-low spools, stale saved RFID weights on the bouncing spool do NOT count as confirmed stock;
+        # only confirmed shelf backups ((qty - 1) * spool_weight_g) and non-suspect-low records count.
+        known_total = 0.0
+        for m in members:
+            if m["status"] == "ordered":
+                continue
+            if m["id"] in suspect_low_ids:
+                sw = float(m.get("spool_weight_g") or DEFAULT_SPOOL_WEIGHT_G)
+                known_total += max(0, int(m["qty"]) - 1) * sw
+            elif m["total_remain_grams"] is not None:
+                known_total += float(m["total_remain_grams"])
+        known_total = round(known_total, 1)
 
-        if known_total > low_g or has_unknown_on_hand:
-            replenished_low_ids.extend(m["id"] for m in low_members)
+        has_unflagged_unknown_on_hand = any(
+            m["total_remain_grams"] is None and m["id"] not in suspect_low_ids for m in on_hand_members
+        )
+        has_backup_spool = any(
+            m["id"] in suspect_low_ids and int(m["qty"]) > 1 for m in on_hand_members
+        )
+
+        if known_total > low_g or has_unflagged_unknown_on_hand or has_backup_spool:
+            replenished_low_ids.extend(m["id"] for m in flagged_members)
             continue
         if has_ordered:
-            already_ordered_low_ids.extend(m["id"] for m in low_members)
+            already_ordered_low_ids.extend(m["id"] for m in flagged_members)
             continue
 
         entry = brief(sp)
-        entry["total_remain_grams"] = known_total
         entry["qty"] = sum(int(m["qty"]) for m in members if m["status"] != "ordered")
-        entry["level"] = "empty" if known_total <= 0.0 else ("critical" if known_total <= crit_g else "low")
-        if len(low_members) > 1:
-            entry["grouped_spool_ids"] = [m["id"] for m in low_members]
+        if any(m["is_low"] for m in members):
+            entry["total_remain_grams"] = known_total
+            entry["level"] = "empty" if known_total <= 0.0 else ("critical" if known_total <= crit_g else "low")
+        else:
+            entry["total_remain_grams"] = None
+            entry["level"] = "suspect_low"
+            entry["reason"] = "repeated_rfid_dropouts"
+        if len(flagged_members) > 1:
+            entry["grouped_spool_ids"] = [m["id"] for m in flagged_members]
         reorder_list.append(entry)
 
+    alerts = _build_alerts(enriched, reorder_list, bay_diagnostics)
     return {
         "verdict": "OK",
         "inventory_path": str(inv_path),
@@ -1367,18 +2001,23 @@ def cmd_low(args: argparse.Namespace) -> Dict[str, Any]:
         "counts": {
             "critical_or_empty": len(critical_list),
             "low": len(low_list),
+            "suspect_low": len(suspect_low_list),
             "ok": len(healthy_list),
             "unknown": len(unknown_list),
             "reorder_needed": len(reorder_list),
+            "alerts": len(alerts),
             "unassigned_ams_slots": len(unassigned_slots),
         },
         "critical_spools": [brief(sp) for sp in critical_list],
         "low_spools": [brief(sp) for sp in low_list],
+        "suspect_low_spools": [brief(sp) for sp in suspect_low_list],
         "unknown_spools": [brief(sp) for sp in unknown_list],
         "healthy_spools": [brief(sp) for sp in healthy_list],
         "reorder_list": reorder_list,
+        "alerts": alerts,
         "already_ordered_low_ids": already_ordered_low_ids,
         "replenished_low_ids": replenished_low_ids,
+        "bay_diagnostics": bay_diagnostics,
         "unassigned_slots": unassigned_slots,
     }
 
@@ -1527,10 +2166,9 @@ def cmd_log_usage(args: argparse.Namespace) -> Dict[str, Any]:
             raise SpoolError("--grams must be a finite number > 0 when using --id.")
 
     slot_map = _parse_slot_map(args.slot_map)
+    job_key = (getattr(args, "job_key", None) or "").strip() or None
     inv_path = Path(args.file) if args.file else default_inventory_path()
     ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host)
-    live_slots, _, _ = _extract_ams_bays(ams_status)
-    live_by_slot_num = {s["slot"]: s for s in live_slots}
     today_iso = _today_iso()
 
     deducted: List[Dict[str, Any]] = []
@@ -1541,8 +2179,36 @@ def cmd_log_usage(args: argparse.Namespace) -> Dict[str, Any]:
         data, exists = load_inventory(inv_path)
         if not exists:
             raise SpoolError(f"Spool inventory not found at {inv_path}.")
+        if job_key and job_key in set(data.get("logged_jobs") or []):
+            return {
+                "verdict": "OK",
+                "inventory_path": str(inv_path),
+                "dry_run": bool(args.dry_run),
+                "already_logged": True,
+                "job_key": job_key,
+                "deducted": [],
+                "skipped": [],
+                "low_spool_ids": [],
+            }
         working = copy.deepcopy(data) if args.dry_run else data
         spools = working["spools"]
+        bay_state = working.get("bay_state") or {}
+        logged_job_slots = dict(working.get("logged_job_slots") or {})
+        prev_done_slots = set(logged_job_slots.get(job_key) or []) if job_key else set()
+        already_logged_slots: List[int] = []
+
+        # Resolve live AMS bays (honoring pinned bay overrides and bay memory)
+        resolved_by_slot_num: Dict[int, Dict[str, Any]] = {}
+        if ams_status is not None:
+            tmp_enriched = [_enrich_spool(sp, low_grams=low_g, critical_grams=crit_g) for sp in spools]
+            resolved_views, _, _, _ = _resolve_ams_state(
+                tmp_enriched,
+                bay_state=bay_state,
+                ams_status=ams_status,
+                low_grams=low_g,
+                critical_grams=crit_g,
+            )
+            resolved_by_slot_num = {int(lv["slot"]): lv for lv in resolved_views}
 
         if args.id:
             target = _find_spool(spools, args.id)
@@ -1558,6 +2224,9 @@ def cmd_log_usage(args: argparse.Namespace) -> Dict[str, Any]:
             slot_usages = _extract_3mf_slot_usage(Path(args.from_3mf).expanduser().resolve())
             for su in slot_usages:
                 slot_num = su["slot"]
+                if job_key and slot_num in prev_done_slots:
+                    already_logged_slots.append(slot_num)
+                    continue
                 matched: Optional[Dict[str, Any]] = None
 
                 # 1. Explicit caller slot mapping always wins
@@ -1572,11 +2241,22 @@ def cmd_log_usage(args: argparse.Namespace) -> Dict[str, Any]:
                         })
                         continue
                 else:
-                    # 2. If AMS status is provided, verify the loaded bay's color & material match the archive
-                    live_slot = live_by_slot_num.get(slot_num)
+                    # 2. If AMS status is provided, verify the resolved bay's color & material match the archive
+                    live_slot = resolved_by_slot_num.get(slot_num)
                     query_slot: Optional[Dict[str, Any]] = None
                     if live_slot is not None:
-                        color_ok = (su["hex"] is None) or (_rgb_dist(su["hex"], live_slot["hex"]) <= 18.0)
+                        is_pinned = live_slot.get("resolution_source") == "pinned"
+                        if su["hex"] is None:
+                            color_ok = True
+                        elif _rgb_dist(su["hex"], live_slot["hex"]) <= 18.0:
+                            color_ok = True
+                        elif is_pinned:
+                            # Pinned overrides allow same color family (e.g. slicer #FF6A13 Orange -> pinned Pumpkin Orange #FF9016)
+                            su_fam = _hex_color_family(su["hex"])
+                            pin_fam = _hex_color_family(live_slot["hex"])
+                            color_ok = bool(su_fam and pin_fam and su_fam == pin_fam)
+                        else:
+                            color_ok = False
                         mat_ok = _materials_compatible(su["material"], live_slot["material"])
                         if not color_ok or not mat_ok:
                             skipped.append({
@@ -1590,38 +2270,48 @@ def cmd_log_usage(args: argparse.Namespace) -> Dict[str, Any]:
                                 "reason": "ams_slot_mismatch: archive filament conflicts with currently loaded bay; pass --slot-map",
                             })
                             continue
-                        query_slot = live_slot
+                        # Only bypass ambiguity checks when bay identity comes from strong evidence
+                        # (explicit pin, saved bay memory, or exact physical RFID UUID match).
+                        strong_identity = (
+                            live_slot.get("resolution_source") in ("pinned", "bay_memory")
+                            or bool(live_slot.get("matched_by_uuid"))
+                        )
+                        if strong_identity and live_slot.get("spool_id"):
+                            matched = _find_spool(spools, live_slot["spool_id"])
+                        else:
+                            query_slot = live_slot
                     elif su["hex"]:
                         query_slot = {"hex": su["hex"], "material": su["material"]}
 
-                    if query_slot is None:
-                        skipped.append({
-                            "slot": slot_num,
-                            "used_g": su["used_g"],
-                            "hex": su["hex"],
-                            "reason": "no_matching_inventory_spool",
-                        })
-                        continue
+                    if matched is None:
+                        if query_slot is None:
+                            skipped.append({
+                                "slot": slot_num,
+                                "used_g": su["used_g"],
+                                "hex": su["hex"],
+                                "reason": "no_matching_inventory_spool",
+                            })
+                            continue
 
-                    candidates = _find_matching_spools_for_slot(query_slot, spools, include_empty=False)
-                    if not candidates:
-                        skipped.append({
-                            "slot": slot_num,
-                            "used_g": su["used_g"],
-                            "hex": su["hex"],
-                            "reason": "no_matching_inventory_spool",
-                        })
-                        continue
-                    if len(candidates) > 1:
-                        skipped.append({
-                            "slot": slot_num,
-                            "used_g": su["used_g"],
-                            "hex": su["hex"],
-                            "candidates": [c["id"] for c in candidates],
-                            "reason": "ambiguous_spool_match: multiple spools match archive color/material; pass --slot-map or --ams-status",
-                        })
-                        continue
-                    matched = candidates[0]
+                        candidates = _find_matching_spools_for_slot(query_slot, spools, include_empty=False)
+                        if not candidates:
+                            skipped.append({
+                                "slot": slot_num,
+                                "used_g": su["used_g"],
+                                "hex": su["hex"],
+                                "reason": "no_matching_inventory_spool",
+                            })
+                            continue
+                        if len(candidates) > 1:
+                            skipped.append({
+                                "slot": slot_num,
+                                "used_g": su["used_g"],
+                                "hex": su["hex"],
+                                "candidates": [c["id"] for c in candidates],
+                                "reason": "ambiguous_spool_match: multiple spools match archive color/material; pass --slot-map or --ams-status",
+                            })
+                            continue
+                        matched = candidates[0]
 
                 try:
                     rec = _deduct_grams_in_place(matched, float(su["used_g"]), bool(args.assume_full), today_iso)
@@ -1640,15 +2330,846 @@ def cmd_log_usage(args: argparse.Namespace) -> Dict[str, Any]:
                     })
 
         if not args.dry_run and deducted:
+            if job_key:
+                if not skipped:
+                    logged = list(working.get("logged_jobs") or [])
+                    if job_key not in logged:
+                        logged.append(job_key)
+                    working["logged_jobs"] = logged
+                    logged_job_slots.pop(job_key, None)
+                else:
+                    done_now = sorted(prev_done_slots | {int(r["slot"]) for r in deducted if r.get("slot") is not None})
+                    if done_now:
+                        logged_job_slots[job_key] = done_now
+                if logged_job_slots:
+                    working["logged_job_slots"] = logged_job_slots
+                else:
+                    working.pop("logged_job_slots", None)
             save_inventory(inv_path, working)
 
     return {
         "verdict": "OK",
         "inventory_path": str(inv_path),
         "dry_run": bool(args.dry_run),
+        "already_logged": False,
+        "already_logged_slots": already_logged_slots,
+        "job_key": job_key,
         "deducted": deducted,
         "skipped": skipped,
         "low_spool_ids": low_after_ids,
+    }
+
+
+def _resolve_bambu_cli_path(cli_override: Optional[str] = None) -> Path:
+    candidates: List[Path] = []
+    if cli_override:
+        candidates.append(Path(cli_override).expanduser())
+    env_path = os.environ.get("BAMBU_CLI_PATH", "").strip()
+    if env_path:
+        candidates.append(Path(env_path).expanduser())
+    candidates.extend([
+        Path.home() / "printing-press" / "library" / "bambu" / "bambu",
+        Path("/usr/local/bin/bambu"),
+        Path("/opt/homebrew/bin/bambu"),
+    ])
+    for cand in candidates:
+        if cand.is_file() and os.access(str(cand), os.X_OK):
+            return cand
+    raise SpoolError(
+        "bambu CLI not found for history reconciliation. Pass --bambu-cli <path> or --snapshots-json <file>."
+    )
+
+
+def _run_bambu_sql(cli_path: Path, query: str) -> List[Dict[str, Any]]:
+    proc = subprocess.run(
+        [str(cli_path), "sql", "--agent", "--query", query],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise SpoolError(f"bambu sql failed: {(proc.stderr or proc.stdout).strip()}")
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise SpoolError(f"Could not parse bambu sql JSON output: {exc}") from exc
+    return list((payload.get("results") or {}).get("rows") or [])
+
+
+def _load_history_from_bambu_sql(cli_path: Path, load_jobs: bool = False) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    id_rows = _run_bambu_sql(cli_path, "SELECT id FROM bambu_snapshots ORDER BY id ASC")
+    ids = [int(r["id"]) for r in id_rows if r.get("id") is not None]
+    snapshots: List[Dict[str, Any]] = []
+    batch_size = 3
+    idx = 0
+    while idx < len(ids):
+        chunk = ids[idx:idx + batch_size]
+        in_clause = ",".join(str(x) for x in chunk)
+        try:
+            rows = _run_bambu_sql(
+                cli_path,
+                f"SELECT id, observed_at, state, data FROM bambu_snapshots WHERE id IN ({in_clause}) ORDER BY id ASC",
+            )
+            snapshots.extend(rows)
+            idx += len(chunk)
+        except SpoolError:
+            if batch_size > 1:
+                batch_size = 1
+            else:
+                raise
+    jobs: List[Dict[str, Any]] = []
+    if load_jobs:
+        jobs = _run_bambu_sql(
+            cli_path,
+            "SELECT job_key, name, file, started_at, finished_at, outcome, weight_grams FROM bambu_jobs ORDER BY sort_started_at ASC",
+        )
+    return snapshots, jobs
+
+
+def _parse_snapshot_trays(snap: Dict[str, Any]) -> Tuple[str, str, List[Dict[str, Any]]]:
+    """Normalize one historical snapshot (raw bambu_snapshots row or pre-normalized ams_slots) into bay records."""
+    observed_at = str(snap.get("observed_at") or "")
+    raw_data = snap.get("data")
+    if isinstance(raw_data, str):
+        try:
+            parsed_data = json.loads(raw_data)
+        except json.JSONDecodeError:
+            parsed_data = {}
+    elif isinstance(raw_data, dict):
+        parsed_data = raw_data
+    else:
+        parsed_data = snap
+
+    job_name = str(
+        parsed_data.get("subtask_name")
+        or parsed_data.get("job_name")
+        or (parsed_data.get("job") or {}).get("name")
+        or snap.get("job_name")
+        or ""
+    ).strip()
+
+    # Pre-normalized format (ams_slots list)
+    if isinstance(parsed_data.get("ams_slots"), list):
+        trays_out: List[Dict[str, Any]] = []
+        for idx, slot in enumerate(parsed_data["ams_slots"], start=1):
+            if not isinstance(slot, dict):
+                continue
+            slot_num = int(slot.get("slot") or idx)
+            label = str(slot.get("label") or _slot_label_for_index(slot_num)).upper()
+            present = bool(slot.get("present", False))
+            state = int(slot.get("state") or 0)
+            raw_hex = str(slot.get("hex") or "").strip()
+            sub = str(slot.get("sub_brand") or "").strip()
+            ttype = str(slot.get("type") or "").strip()
+            mat = sub or ttype
+            rfid_tag_uid = _clean_rfid_id(slot.get("rfid_tag_uid") or slot.get("tag_uid"))
+            rfid_uuid = _clean_rfid_id(slot.get("rfid_uuid") or slot.get("tray_uuid"))
+            tray_id_name = str(slot.get("tray_id_name") or "").strip() or None
+            raw_tag_present = ("tag_uid" in slot and slot.get("tag_uid") is not None) or ("tray_uuid" in slot and slot.get("tray_uuid") is not None)
+            if raw_tag_present:
+                rfid_verified = bool(present and mat and (rfid_tag_uid or rfid_uuid or tray_id_name))
+            else:
+                rfid_verified = bool(slot.get("rfid_verified", False))
+            norm_hex = None
+            if raw_hex:
+                try:
+                    norm_hex = normalize_hex(raw_hex)
+                except SpoolError:
+                    norm_hex = None
+            remain_g = None
+            if not slot.get("remain_unknown") and slot.get("remain_grams") is not None:
+                try:
+                    rv = float(slot["remain_grams"])
+                    if math.isfinite(rv) and rv >= 0:
+                        remain_g = round(rv, 1)
+                except (TypeError, ValueError):
+                    remain_g = None
+            if not present and state not in (9, 25):
+                mode = "empty"
+            elif bool(slot.get("needs_manual_assignment")) or not mat or not norm_hex or state in (9, 25):
+                mode = "dropped_blank"
+            elif rfid_verified:
+                mode = "rfid"
+            else:
+                mode = "manual"
+            trays_out.append({
+                "label": label,
+                "slot": slot_num,
+                "mode": mode,
+                "hex": norm_hex,
+                "material": mat or None,
+                "remain_grams": remain_g,
+                "rfid_uuid": rfid_uuid,
+                "rfid_tag_uid": rfid_tag_uid,
+                "tray_id_name": tray_id_name,
+                "state": state,
+            })
+        return observed_at, job_name, trays_out
+
+    # Raw MQTT format (raw.ams.ams[*].tray), reusing preflight's regular + AMS HT unit rules
+    raw_mqtt = parsed_data.get("raw") if isinstance(parsed_data.get("raw"), dict) else parsed_data
+    ams_root = raw_mqtt.get("ams") if isinstance(raw_mqtt.get("ams"), dict) else {}
+    if isinstance(ams_root.get("ams"), dict):
+        ams_root = ams_root["ams"]
+    units = ams_root.get("ams") if isinstance(ams_root.get("ams"), list) else []
+    exist_mask: Optional[int] = None
+    raw_exist = str(ams_root.get("tray_exist_bits") or "").strip()
+    if raw_exist:
+        try:
+            exist_mask = int(raw_exist, 16)
+        except ValueError:
+            exist_mask = None
+
+    decoded_units: List[Tuple[int, bool, Dict[str, Any]]] = []
+    for u_pos, unit in enumerate(units):
+        if not isinstance(unit, dict):
+            continue
+        try:
+            ams_id = int(unit.get("id", u_pos))
+        except (TypeError, ValueError):
+            ams_id = u_pos
+        type_code = 0
+        raw_info = str(unit.get("info") or "").strip()
+        if raw_info:
+            try:
+                type_code = int(raw_info, 16) & 0xF
+            except ValueError:
+                type_code = 0
+        if type_code not in AMS_TYPE_NAMES:
+            type_code = AMS_HT_TYPE if ams_id >= AMS_HT_FIRST_ID else 0
+        is_ht = type_code == AMS_HT_TYPE
+        decoded_units.append((ams_id, is_ht, unit))
+
+    regular_units = sorted((u for u in decoded_units if not u[1]), key=lambda u: u[0])
+    ht_units = sorted((u for u in decoded_units if u[1]), key=lambda u: u[0])
+    ht_first_slot = 4 * (max((u[0] for u in regular_units), default=-1) + 1) + 1
+
+    trays_out = []
+    for ams_id, is_ht, unit in regular_units + ht_units:
+        ht_index = max(ams_id - AMS_HT_FIRST_ID, 0) if is_ht else 0
+        unit_label = f"HT-{chr(ord('A') + max(ht_index, 0))}" if is_ht else chr(ord("A") + max(ams_id, 0))
+        for t_idx, tray in enumerate(unit.get("tray") or []):
+            if not isinstance(tray, dict):
+                continue
+            try:
+                tray_id = int(tray.get("id", t_idx))
+            except (TypeError, ValueError):
+                tray_id = t_idx
+            if is_ht:
+                slot_num = ht_first_slot + ht_index + tray_id
+                bit_index = AMS_HT_EXIST_BIT_BASE + ht_index + tray_id
+                label = unit_label
+            else:
+                slot_num = ams_id * 4 + tray_id + 1
+                bit_index = ams_id * 4 + tray_id
+                label = f"{unit_label}{tray_id + 1}"
+            bit = 1 << bit_index if tray_id >= 0 else 0
+            try:
+                state = int(tray.get("state") or 0)
+            except (TypeError, ValueError):
+                state = 0
+            tray_type = str(tray.get("tray_type") or "").strip()
+            sub_brand = str(tray.get("tray_sub_brands") or "").strip()
+            mat = sub_brand or tray_type
+            raw_hex = str(tray.get("tray_color") or "").strip()
+            norm_hex = None
+            if raw_hex:
+                try:
+                    norm_hex = normalize_hex(raw_hex)
+                except SpoolError:
+                    norm_hex = None
+            rfid_tag_uid = _clean_rfid_id(tray.get("tag_uid"))
+            rfid_uuid = _clean_rfid_id(tray.get("tray_uuid"))
+            tray_id_name = str(tray.get("tray_id_name") or "").strip() or None
+            present = bool(exist_mask & bit) if exist_mask is not None else (state in ACTIVE_TRAY_STATES or bool(tray_type))
+            remain_raw = tray.get("remain")
+            remain_g = None
+            if remain_raw is not None:
+                try:
+                    rp = int(remain_raw)
+                    if rp >= 0:
+                        wt = float(tray.get("tray_weight") or DEFAULT_SPOOL_WEIGHT_G)
+                        if wt <= 0:
+                            wt = DEFAULT_SPOOL_WEIGHT_G
+                        remain_g = round(wt * float(rp) / 100.0, 1)
+                except (TypeError, ValueError):
+                    remain_g = None
+            has_rfid = bool(mat and norm_hex and (rfid_tag_uid or rfid_uuid or tray_id_name))
+            if state in (9, 25) or (present and (not mat or not norm_hex or state not in ACTIVE_TRAY_STATES)):
+                mode = "dropped_blank"
+            elif not present:
+                mode = "empty"
+            elif has_rfid:
+                mode = "rfid"
+            else:
+                mode = "manual"
+            trays_out.append({
+                "label": label,
+                "slot": slot_num,
+                "mode": mode,
+                "hex": norm_hex,
+                "material": mat or None,
+                "remain_grams": remain_g,
+                "rfid_uuid": rfid_uuid,
+                "rfid_tag_uid": rfid_tag_uid,
+                "tray_id_name": tray_id_name,
+                "state": state,
+            })
+    return observed_at, job_name, trays_out
+
+
+def _norm_job_token(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(text or "").lower())
+
+
+def _match_3mf_for_job(
+    jtok: str,
+    indexed_3mfs: Sequence[Tuple[str, float, Path]],
+) -> Tuple[Optional[Path], Optional[str]]:
+    """Match a normalized job name to a sliced .gcode.3mf, preferring exact matches and rejecting ambiguous loose ties."""
+    if not jtok:
+        return None, None
+    # Tier 1: Exact normalized stem match
+    exact = [(mtime, path) for tok, mtime, path in indexed_3mfs if tok == jtok]
+    if exact:
+        exact.sort(key=lambda item: item[0], reverse=True)
+        return exact[0][1], "exact"
+
+    # Tier 2: Archive stem is contained inside Bambu's extended job name (prefer prefix, then longest stem)
+    sub = [
+        (1 if jtok.startswith(tok) else 0, len(tok), mtime, tok, path)
+        for tok, mtime, path in indexed_3mfs
+        if len(tok) >= 4 and tok in jtok
+    ]
+    if sub:
+        sub.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+        top_prefix, top_len = sub[0][0], sub[0][1]
+        distinct_top_stems = {item[3] for item in sub if item[0] == top_prefix and item[1] == top_len}
+        if len(distinct_top_stems) > 1:
+            return None, "ambiguous_3mf_match"
+        return sub[0][4], "prefix" if top_prefix else "substring"
+
+    # Tier 3: Job name is shorter than archive stem -> only accept if a single distinct stem matches cleanly
+    sup = [(len(tok), mtime, tok, path) for tok, mtime, path in indexed_3mfs if len(jtok) >= 4 and jtok in tok]
+    if sup:
+        distinct_stems = {item[2] for item in sup}
+        if len(distinct_stems) > 1:
+            return None, "ambiguous_3mf_match"
+        sup.sort(key=lambda item: item[1], reverse=True)
+        return sup[0][3], "superset"
+    return None, None
+
+
+def cmd_reconcile_history(args: argparse.Namespace) -> Dict[str, Any]:
+    """Walk historical Bambu AMS snapshots to recover RFID UUIDs, detect roller/RFID dropouts, and flag suspect-low spools."""
+    low_g, crit_g = _validate_thresholds(args.low_grams, args.critical_grams)
+    inv_path = Path(args.file) if args.file else default_inventory_path()
+    scan_dir = Path(args.scan_3mf_dir).expanduser().resolve() if args.scan_3mf_dir else None
+    if scan_dir is not None and not scan_dir.is_dir():
+        raise SpoolError(f"--scan-3mf-dir directory not found: {scan_dir}")
+
+    if args.snapshots_json:
+        sp_path = Path(args.snapshots_json).expanduser().resolve()
+        if not sp_path.is_file():
+            raise SpoolError(f"Snapshots JSON file not found: {sp_path}")
+        try:
+            raw_payload = json.loads(sp_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise SpoolError(f"Invalid JSON in {sp_path}: {exc}") from exc
+        if isinstance(raw_payload, list):
+            snapshots, jobs = raw_payload, []
+        elif isinstance(raw_payload, dict):
+            snapshots = list(raw_payload.get("snapshots") or [])
+            jobs = list(raw_payload.get("jobs") or [])
+        else:
+            raise SpoolError(f"Snapshots JSON {sp_path} must be a list or object with 'snapshots'.")
+    else:
+        cli_path = _resolve_bambu_cli_path(args.bambu_cli)
+        snapshots, jobs = _load_history_from_bambu_sql(cli_path, load_jobs=scan_dir is not None)
+
+    today_iso = _today_iso()
+    with _inventory_lock(inv_path):
+        data, exists = load_inventory(inv_path)
+        if not exists:
+            raise SpoolError(f"Spool inventory not found at {inv_path}. Run 'add' or 'sync-ams' first.")
+        working = copy.deepcopy(data) if args.dry_run else data
+        spools = working["spools"]
+        bay_state = working.setdefault("bay_state", {})
+        by_id = {sp["id"]: sp for sp in spools}
+
+        # Track dropouts and replacements per physical spool key (RFID UUID or bay-scoped fallback)
+        # so two same-color spools seated in different bays never erase each other's dropout history.
+        bay_tracker: Dict[str, Dict[str, Any]] = {}
+        bay_last_rfid_phys: Dict[str, Dict[str, Any]] = {}
+        phys_dropouts: Dict[str, int] = {}
+        phys_last_mode: Dict[str, str] = {}
+        phys_spool_id: Dict[str, str] = {}
+        retired_phys_keys: set[str] = set()
+        spool_min_rfid: Dict[str, float] = {}
+        spool_last_rfid: Dict[str, float] = {}
+        dropout_incidents: List[Dict[str, Any]] = []
+        discovered_uuids: Dict[str, List[str]] = {}
+
+        for snap in snapshots:
+            observed_at, job_name, trays = _parse_snapshot_trays(snap)
+            snap_present_uuids = {tr["rfid_uuid"] for tr in trays if tr.get("mode") == "rfid" and tr.get("rfid_uuid")}
+            for tr in trays:
+                label = tr["label"]
+                mode = tr["mode"]
+                prev = bay_tracker.get(label) or {}
+
+                if mode == "rfid":
+                    query = {
+                        "hex": tr["hex"],
+                        "material": tr["material"] or "PLA",
+                        "rfid_uuid": tr["rfid_uuid"],
+                    }
+                    matched = _match_slot_to_spool(query, spools)
+                    if matched is not None:
+                        sid = matched["id"]
+                        phys_key = f"uuid:{tr['rfid_uuid']}" if tr["rfid_uuid"] else f"bay:{label}:{sid}"
+                        if tr["rfid_uuid"]:
+                            _record_rfid_uuid(matched, tr["rfid_uuid"])
+                            discovered_uuids.setdefault(sid, [])
+                            if tr["rfid_uuid"] not in discovered_uuids[sid]:
+                                discovered_uuids[sid].append(tr["rfid_uuid"])
+                        # A physical RFID spool moved to this bay is no longer pending replacement in an old bay.
+                        if tr["rfid_uuid"]:
+                            for other_lbl in list(bay_last_rfid_phys):
+                                if other_lbl != label and bay_last_rfid_phys[other_lbl].get("phys_key") == phys_key:
+                                    del bay_last_rfid_phys[other_lbl]
+                        # Retire the previous physical spool ONLY when replaced in the SAME bay (including across
+                        # an intermediate empty-bay snapshot) by a DIFFERENT healthy physical spool of the same
+                        # record, provided no other occupied bay still tracks the old physical spool.
+                        prior_bay_rfid = bay_last_rfid_phys.get(label) or {}
+                        prev_phys = prior_bay_rfid.get("phys_key")
+                        prev_uuid = prior_bay_rfid.get("rfid_uuid")
+                        other_bay_tracks_prev = bool(
+                            prev_phys
+                            and any(
+                                other_lbl != label
+                                and trk.get("phys_key") == prev_phys
+                                and trk.get("mode") in ("rfid", "dropped_blank", "dropped_manual")
+                                for other_lbl, trk in bay_tracker.items()
+                            )
+                        )
+                        if (
+                            prior_bay_rfid.get("spool_id") == sid
+                            and prev_phys
+                            and prev_phys != phys_key
+                            and tr["rfid_uuid"]
+                            and tr["remain_grams"] is not None
+                            and tr["remain_grams"] > low_g
+                            and (not prev_uuid or prev_uuid not in snap_present_uuids)
+                            and not other_bay_tracks_prev
+                        ):
+                            retired_phys_keys.add(prev_phys)
+                        bay_last_rfid_phys[label] = {
+                            "spool_id": sid,
+                            "phys_key": phys_key,
+                            "rfid_uuid": tr["rfid_uuid"],
+                        }
+                        retired_phys_keys.discard(phys_key)
+                        phys_spool_id[phys_key] = sid
+                        phys_last_mode[phys_key] = "rfid"
+                        if tr["remain_grams"] is not None:
+                            spool_last_rfid[sid] = tr["remain_grams"]
+                            if sid not in spool_min_rfid or tr["remain_grams"] < spool_min_rfid[sid]:
+                                spool_min_rfid[sid] = tr["remain_grams"]
+                        bay_tracker[label] = {
+                            "mode": "rfid",
+                            "spool_id": sid,
+                            "phys_key": phys_key,
+                            "rfid_uuid": tr["rfid_uuid"],
+                            "rfid_tag_uid": tr["rfid_tag_uid"],
+                            "tray_id_name": tr["tray_id_name"],
+                            "last_remain_grams": tr["remain_grams"],
+                            "observed_at": observed_at,
+                        }
+                    else:
+                        bay_tracker[label] = {"mode": "rfid_untracked", "observed_at": observed_at}
+                elif mode == "dropped_blank":
+                    if prev.get("mode") == "rfid" and prev.get("spool_id"):
+                        sid = prev["spool_id"]
+                        phys_key = prev.get("phys_key") or f"bay:{label}:{sid}"
+                        phys_spool_id[phys_key] = sid
+                        phys_dropouts[phys_key] = phys_dropouts.get(phys_key, 0) + 1
+                        phys_last_mode[phys_key] = "dropped_blank"
+                        dropout_incidents.append({
+                            "observed_at": observed_at,
+                            "slot": label,
+                            "spool_id": sid,
+                            "kind": "roller_dropout",
+                            "job": job_name or None,
+                            "prev_remain_grams": prev.get("last_remain_grams"),
+                        })
+                        bay_tracker[label] = {**prev, "mode": "dropped_blank", "observed_at": observed_at}
+                elif mode == "manual":
+                    prev_sid = prev.get("spool_id")
+                    prev_sp = by_id.get(prev_sid) if prev_sid else None
+                    same_spool_manual = (
+                        prev_sp is not None
+                        and tr["hex"] is not None
+                        and _rgb_dist(tr["hex"], prev_sp["hex"]) <= 18.0
+                        and _materials_compatible(tr["material"] or "PLA", prev_sp.get("material", "PLA"))
+                    )
+                    if same_spool_manual and prev.get("mode") == "rfid":
+                        phys_key = prev.get("phys_key") or f"bay:{label}:{prev_sid}"
+                        phys_spool_id[phys_key] = prev_sid
+                        phys_dropouts[phys_key] = phys_dropouts.get(phys_key, 0) + 1
+                        phys_last_mode[phys_key] = "dropped_manual"
+                        dropout_incidents.append({
+                            "observed_at": observed_at,
+                            "slot": label,
+                            "spool_id": prev_sid,
+                            "kind": "rfid_lost_manual",
+                            "job": job_name or None,
+                            "prev_remain_grams": prev.get("last_remain_grams"),
+                        })
+                        bay_tracker[label] = {**prev, "mode": "dropped_manual", "observed_at": observed_at}
+                    elif same_spool_manual and prev.get("mode") in ("dropped_blank", "dropped_manual"):
+                        phys_key = prev.get("phys_key") or f"bay:{label}:{prev_sid}"
+                        phys_last_mode[phys_key] = "dropped_manual"
+                        bay_tracker[label] = {**prev, "mode": "dropped_manual", "observed_at": observed_at}
+                    else:
+                        bay_tracker[label] = {"mode": "manual_swapped", "observed_at": observed_at}
+                elif mode == "empty":
+                    bay_tracker[label] = {"mode": "empty", "observed_at": observed_at}
+
+        # Aggregate active (non-retired) physical spools back to inventory records
+        active_phys_by_spool: Dict[str, List[str]] = {}
+        retired_by_spool: Dict[str, List[str]] = {}
+        for pkey, sid in phys_spool_id.items():
+            if pkey in retired_phys_keys:
+                retired_by_spool.setdefault(sid, []).append(pkey)
+            else:
+                active_phys_by_spool.setdefault(sid, []).append(pkey)
+
+        spool_dropouts: Dict[str, int] = {}
+        flagged_suspect_low: List[str] = []
+        for sid, pkeys in sorted(active_phys_by_spool.items()):
+            sp = by_id.get(sid)
+            if sp is None:
+                continue
+            max_active_drops = max((phys_dropouts.get(pk, 0) for pk in pkeys), default=0)
+            has_bouncing_active = any(
+                phys_dropouts.get(pk, 0) >= SUSPECT_LOW_DROPOUT_THRESHOLD
+                and phys_last_mode.get(pk) in ("dropped_blank", "dropped_manual")
+                for pk in pkeys
+            )
+            if max_active_drops > 0:
+                spool_dropouts[sid] = max_active_drops
+                sp["rfid_dropout_count"] = max(int(sp.get("rfid_dropout_count") or 0), max_active_drops)
+            elif retired_by_spool.get(sid):
+                # Every previously bouncing spool for this record was physically replaced by a fresh healthy spool
+                sp["suspect_low"] = False
+                sp["rfid_dropout_count"] = 0
+
+            saved_rg = sp.get("remain_grams")
+            saved_is_manual_healthy = (
+                sp.get("remain_source") == "manual" and saved_rg is not None and float(saved_rg) > low_g
+            )
+            if has_bouncing_active and not saved_is_manual_healthy:
+                sp["suspect_low"] = True
+                flagged_suspect_low.append(sid)
+
+        # Update non-pinned bay_state entries; clear stale memory when final snapshot shows bay empty or swapped
+        for label, trk in bay_tracker.items():
+            existing_bs = dict(bay_state.get(label) or {})
+            if existing_bs.get("pinned"):
+                continue
+            if trk.get("spool_id"):
+                existing_bs["spool_id"] = trk["spool_id"]
+                existing_bs["last_state"] = trk["mode"]
+                if trk.get("rfid_uuid"):
+                    existing_bs["rfid_uuid"] = trk["rfid_uuid"]
+                if trk.get("rfid_tag_uid"):
+                    existing_bs["rfid_tag_uid"] = trk["rfid_tag_uid"]
+                if trk.get("tray_id_name"):
+                    existing_bs["tray_id_name"] = trk["tray_id_name"]
+                if trk.get("last_remain_grams") is not None:
+                    existing_bs["last_rfid_remain_grams"] = trk["last_remain_grams"]
+                pk = trk.get("phys_key")
+                pk_drops = phys_dropouts.get(pk, 0) if pk else 0
+                if pk_drops > 0:
+                    existing_bs["rfid_dropout_count"] = max(int(existing_bs.get("rfid_dropout_count") or 0), pk_drops)
+                bay_state[label] = existing_bs
+            elif label in bay_state:
+                del bay_state[label]
+
+        # Optional 3MF job reconciliation
+        matched_jobs: List[Dict[str, Any]] = []
+        printed_grams_by_spool: Dict[str, float] = {}
+        applied_usage: List[Dict[str, Any]] = []
+        skipped_usage: List[Dict[str, Any]] = []
+        if scan_dir is not None:
+            indexed_3mfs: List[Tuple[str, float, Path]] = []
+            for p in scan_dir.rglob("*.gcode.3mf"):
+                stem = p.name[:-len(".gcode.3mf")]
+                tok = _norm_job_token(stem)
+                if tok:
+                    indexed_3mfs.append((tok, p.stat().st_mtime, p))
+            logged_set = set(working.get("logged_jobs") or [])
+            logged_job_slots = dict(working.get("logged_job_slots") or {})
+
+            for job in jobs:
+                jkey = str(job.get("job_key") or job.get("name") or "").strip()
+                jname = str(job.get("name") or "").strip()
+                jtok = _norm_job_token(jname)
+                if not jtok:
+                    continue
+                best_3mf, match_kind = _match_3mf_for_job(jtok, indexed_3mfs)
+                if best_3mf is None:
+                    if match_kind == "ambiguous_3mf_match":
+                        skipped_usage.append({"job_key": jkey, "name": jname, "reason": "ambiguous_3mf_match"})
+                    continue
+                try:
+                    slot_usages = _extract_3mf_slot_usage(best_3mf)
+                except SpoolError:
+                    continue
+                already_logged = jkey in logged_set
+                prev_done_slots = set(logged_job_slots.get(jkey) or [])
+                job_slots_out: List[Dict[str, Any]] = []
+                job_had_failure = False
+                job_applied_slots: set[int] = set()
+
+                for su in slot_usages:
+                    slot_num = su["slot"]
+                    slot_lbl = _slot_label_for_index(slot_num)
+                    bs = bay_state.get(slot_lbl) or {}
+                    matched_sp: Optional[Dict[str, Any]] = None
+                    if bs.get("pinned") and bs.get("spool_id") in by_id:
+                        pin_sp = by_id[bs["spool_id"]]
+                        su_fam = _hex_color_family(su["hex"])
+                        pin_fam = _hex_color_family(pin_sp["hex"])
+                        mat_ok = _materials_compatible(su["material"], pin_sp.get("material", "PLA"))
+                        color_ok = (
+                            su["hex"] is None
+                            or _rgb_dist(su["hex"], pin_sp["hex"]) <= 18.0
+                            or (su_fam and pin_fam and su_fam == pin_fam)
+                        )
+                        if mat_ok and color_ok:
+                            matched_sp = pin_sp
+                    if matched_sp is None and su["hex"]:
+                        c_sp = _find_matching_spools_for_slot({"hex": su["hex"], "material": su["material"]}, spools, include_empty=True)
+                        if len(c_sp) == 1:
+                            matched_sp = c_sp[0]
+                    sid = matched_sp["id"] if matched_sp else None
+                    if sid:
+                        printed_grams_by_spool[sid] = round(printed_grams_by_spool.get(sid, 0.0) + float(su["used_g"]), 2)
+                        if args.apply_usage and not already_logged and slot_num not in prev_done_slots:
+                            try:
+                                rec = _deduct_grams_in_place(matched_sp, float(su["used_g"]), bool(args.assume_full), today_iso)
+                                rec["job_key"] = jkey
+                                rec["slot"] = slot_num
+                                applied_usage.append(rec)
+                                job_applied_slots.add(slot_num)
+                            except SpoolError as exc:
+                                job_had_failure = True
+                                skipped_usage.append({"job_key": jkey, "slot": slot_num, "spool_id": sid, "reason": str(exc)})
+                    elif args.apply_usage and not already_logged and slot_num not in prev_done_slots:
+                        job_had_failure = True
+                        skipped_usage.append({"job_key": jkey, "slot": slot_num, "hex": su["hex"], "reason": "no_unambiguous_spool_match"})
+                    job_slots_out.append({
+                        "slot": slot_num,
+                        "used_g": su["used_g"],
+                        "hex": su["hex"],
+                        "spool_id": sid,
+                    })
+
+                if args.apply_usage and not already_logged:
+                    done_slots = prev_done_slots | job_applied_slots
+                    all_slots = {su["slot"] for su in slot_usages}
+                    if not job_had_failure and done_slots >= all_slots and all_slots:
+                        logged_set.add(jkey)
+                        working["logged_jobs"] = sorted(logged_set)
+                        logged_job_slots.pop(jkey, None)
+                    elif job_applied_slots:
+                        logged_job_slots[jkey] = sorted(done_slots)
+                    if logged_job_slots:
+                        working["logged_job_slots"] = logged_job_slots
+                    else:
+                        working.pop("logged_job_slots", None)
+
+                matched_jobs.append({
+                    "job_key": jkey,
+                    "name": jname,
+                    "matched_3mf": str(best_3mf),
+                    "match_kind": match_kind,
+                    "already_logged": already_logged,
+                    "slots": job_slots_out,
+                })
+
+        if not args.dry_run:
+            if not bay_state:
+                working.pop("bay_state", None)
+            save_inventory(inv_path, working)
+
+    return {
+        "verdict": "OK",
+        "inventory_path": str(inv_path),
+        "dry_run": bool(args.dry_run),
+        "snapshots_scanned": len(snapshots),
+        "discovered_rfid_uuids": discovered_uuids,
+        "dropout_counts_by_spool": spool_dropouts,
+        "min_rfid_remain_grams_by_spool": spool_min_rfid,
+        "last_rfid_remain_grams_by_spool": spool_last_rfid,
+        "flagged_suspect_low_ids": flagged_suspect_low,
+        "dropout_incidents": dropout_incidents,
+        "matched_jobs": matched_jobs,
+        "estimated_printed_grams_by_spool": printed_grams_by_spool,
+        "applied_usage": applied_usage,
+        "skipped_usage": skipped_usage,
+    }
+
+
+def _build_alerts(
+    enriched: Sequence[Dict[str, Any]],
+    reorder_list: Sequence[Dict[str, Any]],
+    bay_diagnostics: Sequence[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Build severity-ordered actionable alerts for reorders, RFID dropouts, bay mismatches, and due deliveries."""
+    alerts: List[Dict[str, Any]] = []
+    severity_rank = {"critical": 0, "warning": 1, "info": 2}
+
+    for item in reorder_list:
+        lvl = item.get("level")
+        code_tag = f" (Bambu {item['code']})" if item.get("code") else ""
+        slots = item.get("loaded_in_slots") or []
+        slot_str = f" in {'/'.join(slots)}" if slots else " (shelf)"
+        drop_n = int(item.get("rfid_dropout_count") or 0)
+        drop_note = f", {drop_n} RFID/roller dropouts" if drop_n > 0 else ""
+        if lvl in ("empty", "critical"):
+            sev = "critical"
+            code = "reorder_critical"
+            rem = item.get("total_remain_grams")
+            rem_txt = "empty (0g)" if (rem is not None and rem <= 0) else f"~{rem}g left"
+            msg = f"Order more {item['name']} {item['material']}{code_tag}: {rem_txt}{slot_str}{drop_note}."
+        elif lvl == "suspect_low":
+            sev = "warning"
+            code = "reorder_suspect_low"
+            msg = (
+                f"Check & order {item['name']} {item['material']}{code_tag}{slot_str}: "
+                f"RFID/roller dropped out {drop_n}x (typical when a spool gets nearly empty)."
+            )
+        else:
+            sev = "warning"
+            code = "reorder_low"
+            msg = f"Running low on {item['name']} {item['material']}{code_tag}: ~{item.get('total_remain_grams')}g left{slot_str}."
+        alerts.append({
+            "severity": sev,
+            "code": code,
+            "spool_id": item["id"],
+            "bambu_code": item.get("code"),
+            "slot": slots[0] if slots else None,
+            "action": "order_more",
+            "message": msg,
+        })
+
+    for diag in bay_diagnostics:
+        dcode = diag.get("code")
+        if dcode == "unverified_manual_bay":
+            alerts.append({
+                "severity": "warning",
+                "code": "unverified_manual_bay",
+                "spool_id": None,
+                "slot": diag.get("slot"),
+                "action": "pin_or_add",
+                "message": diag["message"],
+            })
+        elif dcode == "pinned_slot_override" and diag.get("ams_color_mismatch"):
+            alerts.append({
+                "severity": "info",
+                "code": "ams_color_mismatch",
+                "spool_id": diag.get("spool_id"),
+                "slot": diag.get("slot"),
+                "action": "verify_touchscreen",
+                "message": diag["message"],
+            })
+        elif dcode == "rfid_dropout_recovered":
+            alerts.append({
+                "severity": "warning",
+                "code": "rfid_dropout",
+                "spool_id": diag.get("spool_id"),
+                "slot": diag.get("slot"),
+                "action": "reseat_or_weigh",
+                "message": diag["message"],
+            })
+        elif dcode == "pin_superseded_by_rfid":
+            alerts.append({
+                "severity": "info",
+                "code": "pin_superseded_by_rfid",
+                "spool_id": diag.get("rfid_spool_id"),
+                "slot": diag.get("slot"),
+                "action": "sync_ams",
+                "message": diag["message"],
+            })
+
+    for sp in enriched:
+        if sp.get("status") == "ordered" and sp.get("delivery_due"):
+            alerts.append({
+                "severity": "info",
+                "code": "delivery_due",
+                "spool_id": sp["id"],
+                "bambu_code": sp.get("code"),
+                "slot": None,
+                "action": "mark_arrived",
+                "message": f"Ordered spool {sp['name']} ({sp['id']}) was due {sp.get('arrives')}; run 'mark-arrived' once delivered.",
+            })
+
+    alerts.sort(key=lambda a: (severity_rank.get(a["severity"], 9), a["code"], str(a.get("spool_id") or ""), str(a.get("slot") or "")))
+    return alerts
+
+
+def _send_macos_notification(title: str, body: str) -> bool:
+    if sys.platform != "darwin":
+        return False
+    safe_title = title.replace("\\", "\\\\").replace('"', '\\"')
+    safe_body = body.replace("\\", "\\\\").replace('"', '\\"')
+    proc = subprocess.run(
+        ["osascript", "-e", f'display notification "{safe_body}" with title "{safe_title}"'],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
+def cmd_alerts(args: argparse.Namespace) -> Dict[str, Any]:
+    """Emit actionable reorder, RFID dropout, bay-mismatch, and delivery-due alerts (with optional macOS notification)."""
+    low_res = cmd_low(args)
+    alerts = list(low_res.get("alerts") or [])
+    counts_by_sev = {
+        "critical": sum(1 for a in alerts if a["severity"] == "critical"),
+        "warning": sum(1 for a in alerts if a["severity"] == "warning"),
+        "info": sum(1 for a in alerts if a["severity"] == "info"),
+    }
+    reorder_shopping_list = [
+        {
+            "id": item["id"],
+            "code": item.get("code"),
+            "name": item["name"],
+            "material": item["material"],
+            "level": item["level"],
+            "remain_grams": item.get("total_remain_grams"),
+            "rfid_dropout_count": item.get("rfid_dropout_count", 0),
+        }
+        for item in low_res["reorder_list"]
+    ]
+    notified = False
+    if getattr(args, "notify", False) and alerts:
+        top = alerts[0]
+        extra = f" (+{len(alerts) - 1} more)" if len(alerts) > 1 else ""
+        notified = _send_macos_notification("Panda Panda Panda - Spool Alert", f"{top['message']}{extra}")
+    return {
+        "verdict": "OK",
+        "inventory_path": low_res["inventory_path"],
+        "has_alerts": bool(alerts),
+        "alert_count": len(alerts),
+        "counts_by_severity": counts_by_sev,
+        "notified": notified,
+        "alerts": alerts,
+        "reorder_shopping_list": reorder_shopping_list,
     }
 
 
@@ -1661,17 +3182,24 @@ def cmd_palette(args: argparse.Namespace) -> Dict[str, Any]:
     today = datetime.date.fromisoformat(_validate_iso_date(args.today)) if args.today else datetime.date.today()
     enriched = [_enrich_spool(sp, today=today, low_grams=low_g, critical_grams=crit_g) for sp in data["spools"]]
     ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host)
-    live_slots, unassigned_slots, _ = _extract_ams_bays(ams_status)
-    loaded_views = _annotate_loaded_slots(enriched, live_slots, low_grams=low_g, critical_grams=crit_g)
+    loaded_views, unassigned_slots, _, bay_diagnostics = _resolve_ams_state(
+        enriched,
+        bay_state=data.get("bay_state"),
+        ams_status=ams_status,
+        low_grams=low_g,
+        critical_grams=crit_g,
+    )
 
     on_hand = [sp for sp in enriched if sp["status"] == "on_hand"]
     shelf_spools = [sp for sp in on_hand if not sp["loaded_in_slots"]]
     ordered_spools = [sp for sp in enriched if sp["status"] == "ordered"]
 
-    # Combined unique owned colors (loaded first, then shelf)
+    # Combined unique owned colors (loaded first, then shelf); skip unverified unknown manual bays
     all_colors: List[Dict[str, Any]] = []
     seen_ids = set()
     for slot in loaded_views:
+        if slot.get("resolution_source") == "unverified_manual":
+            continue
         sid = slot.get("spool_id")
         if sid:
             seen_ids.add(sid)
@@ -1683,6 +3211,7 @@ def cmd_palette(args: argparse.Namespace) -> Dict[str, Any]:
             "hex": slot["hex"],
             "material": slot["material"],
             "remain_grams": slot["remain_grams"],
+            "resolution_source": slot.get("resolution_source"),
         })
     for sp in shelf_spools:
         if sp["id"] in seen_ids:
@@ -1704,6 +3233,7 @@ def cmd_palette(args: argparse.Namespace) -> Dict[str, Any]:
         "ams_slot_limit": args.slots,
         "loaded_slots": loaded_views,
         "unassigned_slots": unassigned_slots,
+        "bay_diagnostics": bay_diagnostics,
         "shelf_spools": [
             {
                 "id": sp["id"],
@@ -1715,10 +3245,12 @@ def cmd_palette(args: argparse.Namespace) -> Dict[str, Any]:
                 "remain_grams": sp.get("remain_grams"),
                 "total_remain_grams": sp.get("total_remain_grams"),
                 "level": sp["level"],
+                "suspect_low": bool(sp.get("suspect_low", False)),
             }
             for sp in shelf_spools
         ],
         "low_spool_ids": [sp["id"] for sp in enriched if sp["is_low"]],
+        "suspect_low_spool_ids": [sp["id"] for sp in on_hand if sp.get("suspect_low") and not sp["is_low"]],
         "ordered_spools": [
             {
                 "id": sp["id"],
@@ -1775,8 +3307,10 @@ def _resolve_requested_color(
         if by_hex:
             by_hex.sort(key=lambda sp: (_rgb_dist(sp["hex"], hx), 0 if sp.get("loaded_in_slots") else 1))
             return by_hex[0]
-        # Also allow matching a loaded slot even if inventory file has not been synced yet
+        # Also allow matching a verified loaded slot even if inventory file has not been synced yet
         for lv in loaded_views:
+            if lv.get("resolution_source") == "unverified_manual":
+                continue
             if _rgb_dist(lv["hex"], hx) <= 18.0:
                 return {
                     "id": lv.get("spool_id") or f"loaded_{lv['label'].lower()}",
@@ -1818,12 +3352,15 @@ def cmd_plan_swaps(args: argparse.Namespace) -> Dict[str, Any]:
     data, _ = load_inventory(inv_path)
     enriched = [_enrich_spool(sp) for sp in data["spools"]]
     ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host)
-    live_slots, unassigned_slots, reported_bays = _extract_ams_bays(ams_status)
-    loaded_views = _annotate_loaded_slots(enriched, live_slots)
+    loaded_views, unassigned_slots, reported_bays, bay_diagnostics = _resolve_ams_state(
+        enriched,
+        bay_state=data.get("bay_state"),
+        ams_status=ams_status,
+    )
     on_hand = [sp for sp in enriched if sp["status"] == "on_hand"]
-    # Also include unmatched verified live AMS slots so plan-swaps works even before the first sync-ams
+    # Also include unmatched RFID-verified live AMS slots so plan-swaps works even before the first sync-ams
     for lv in loaded_views:
-        if lv.get("spool_id") is None:
+        if lv.get("spool_id") is None and lv.get("rfid_verified"):
             cat = _match_slot_to_catalog(lv)
             on_hand.append({
                 "id": f"loaded_{lv['label'].lower()}",
@@ -1925,6 +3462,7 @@ def cmd_plan_swaps(args: argparse.Namespace) -> Dict[str, Any]:
         "keep_slots": keep_slots,
         "swaps": swaps,
         "unassigned_slots": unassigned_slots,
+        "bay_diagnostics": bay_diagnostics,
         "missing_colors": missing,
         "overflow_colors": overflow,
     }
@@ -1962,8 +3500,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("--status", choices=list(VALID_STATUSES), default=None, help="on_hand, ordered, or empty.")
     p_add.add_argument("--arrives", default=None, help="Expected delivery date YYYY-MM-DD (sets status=ordered unless on_hand).")
     p_add.add_argument("--notes", default=None, help="Optional personal notes.")
+    p_add.add_argument("--suspect-low", action="store_true", help="Flag spool as suspect-low (e.g. bouncing/nearly empty without RFID).")
+    p_add.add_argument("--clear-suspect-low", action="store_true", help="Clear suspect-low flag and reset RFID dropout counter.")
 
-    p_low = sub.add_parser("low", help="Show critical, low, empty, and unknown-weight spools plus a reorder list.")
+    p_low = sub.add_parser("low", help="Show critical, low, suspect-low, and unknown-weight spools plus a reorder list.")
     p_low.add_argument("--file", default=None, help="Custom spool_inventory.json path.")
     p_low.add_argument("--ams-status", default=None, help="Saved bambu_preflight.py status JSON for live RFID grams.")
     p_low.add_argument("--live", action="store_true", help="Query bambu_preflight.py status live for RFID grams.")
@@ -1972,12 +3512,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_low.add_argument("--critical-grams", type=float, default=DEFAULT_CRITICAL_GRAMS, help="Critical-spool threshold in grams (default 100).")
     p_low.add_argument("--today", default=None, help="Override today's date (YYYY-MM-DD).")
 
+    p_alerts = sub.add_parser("alerts", help="Emit severity-ordered reorder, RFID dropout, bay-mismatch, and delivery-due alerts.")
+    p_alerts.add_argument("--file", default=None, help="Custom spool_inventory.json path.")
+    p_alerts.add_argument("--ams-status", default=None, help="Saved bambu_preflight.py status JSON for live bay & RFID checks.")
+    p_alerts.add_argument("--live", action="store_true", help="Query bambu_preflight.py status live.")
+    p_alerts.add_argument("--host", default=None, help="Optional printer LAN IP when using --live.")
+    p_alerts.add_argument("--low-grams", type=float, default=DEFAULT_LOW_GRAMS, help="Low-spool warning threshold in grams (default 200).")
+    p_alerts.add_argument("--critical-grams", type=float, default=DEFAULT_CRITICAL_GRAMS, help="Critical-spool threshold in grams (default 100).")
+    p_alerts.add_argument("--today", default=None, help="Override today's date (YYYY-MM-DD).")
+    p_alerts.add_argument("--notify", action="store_true", help="Send a macOS Notification Center alert when active alerts exist.")
+
     p_use = sub.add_parser("log-usage", help="Deduct filament grams manually or from a sliced .gcode.3mf.")
     p_use.add_argument("--file", default=None, help="Custom spool_inventory.json path.")
     p_use.add_argument("--id", default=None, help="Spool ID, Bambu code, or name for manual deduction.")
     p_use.add_argument("--grams", type=float, default=None, help="Grams used (required with --id).")
     p_use.add_argument("--from-3mf", default=None, help="Sliced .gcode.3mf archive with Metadata/slice_info.config.")
     p_use.add_argument("--slot-map", default=None, help="Explicit comma-separated slot-to-spool map (e.g. '1:bambu_10200,2:bambu_10501').")
+    p_use.add_argument("--job-key", default=None, help="Optional idempotent job key so re-running never double-deducts.")
     p_use.add_argument("--ams-status", default=None, help="Optional bambu_preflight.py status JSON to map slot IDs cleanly.")
     p_use.add_argument("--live", action="store_true", help="Query live AMS status to map slot IDs.")
     p_use.add_argument("--host", default=None, help="Optional printer LAN IP when using --live.")
@@ -1985,6 +3536,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_use.add_argument("--dry-run", action="store_true", help="Preview deductions without saving inventory.")
     p_use.add_argument("--low-grams", type=float, default=DEFAULT_LOW_GRAMS, help="Low-spool threshold in grams (default 200).")
     p_use.add_argument("--critical-grams", type=float, default=DEFAULT_CRITICAL_GRAMS, help="Critical-spool threshold in grams (default 100).")
+
+    p_pin = sub.add_parser("pin-slot", help="Pin an AMS bay to its true physical spool when RFID fails or touchscreen color is wrong.")
+    p_pin.add_argument("--file", default=None, help="Custom spool_inventory.json path.")
+    p_pin.add_argument("--slot", required=True, help="AMS bay label (e.g. A3, A4, B1, or 1-based slot number).")
+    p_pin.add_argument("--id", default=None, help="Owned spool ID, Bambu code, or name physically loaded in this bay.")
+    p_pin.add_argument("--notes", default=None, help="Optional note explaining why this bay is pinned.")
+    p_pin.add_argument("--clear", action="store_true", help="Remove the pin from this AMS bay.")
+
+    p_rec = sub.add_parser("reconcile-history", help="Scan Bambu AMS snapshot history for RFID UUIDs, roller dropouts, and suspect-low spools.")
+    p_rec.add_argument("--file", default=None, help="Custom spool_inventory.json path.")
+    p_rec.add_argument("--snapshots-json", default=None, help="Offline JSON file of historical snapshots (instead of querying bambu sql).")
+    p_rec.add_argument("--bambu-cli", default=None, help="Optional path to bambu CLI executable.")
+    p_rec.add_argument("--scan-3mf-dir", default=None, help="Optional directory of sliced .gcode.3mf files to correlate against bambu_jobs.")
+    p_rec.add_argument("--apply-usage", action="store_true", help="Deduct matched unlogged .3mf job usage (idempotent via logged_jobs).")
+    p_rec.add_argument("--assume-full", action="store_true", help="When --apply-usage deducts from unknown remain_grams, start from full spool weight.")
+    p_rec.add_argument("--dry-run", action="store_true", help="Report findings without modifying spool_inventory.json.")
+    p_rec.add_argument("--low-grams", type=float, default=DEFAULT_LOW_GRAMS, help="Low-spool threshold in grams (default 200).")
+    p_rec.add_argument("--critical-grams", type=float, default=DEFAULT_CRITICAL_GRAMS, help="Critical-spool threshold in grams (default 100).")
 
     p_arr = sub.add_parser("mark-arrived", help="Mark ordered spool(s) as on_hand once delivered.")
     p_arr.add_argument("--file", default=None, help="Custom spool_inventory.json path.")
@@ -1996,11 +3565,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_rm.add_argument("--file", default=None, help="Custom spool_inventory.json path.")
     p_rm.add_argument("--id", required=True, help="Spool ID, code, or name to remove.")
 
-    p_sync = sub.add_parser("sync-ams", help="Record/update all currently loaded AMS spools into local inventory.")
+    p_sync = sub.add_parser("sync-ams", help="Record/update loaded AMS spools into local inventory with bay memory & phantom-spool guard.")
     p_sync.add_argument("--file", default=None, help="Custom spool_inventory.json path.")
     p_sync.add_argument("--ams-status", default=None, help="Path to saved bambu_preflight.py status JSON.")
     p_sync.add_argument("--live", action="store_true", help="Query bambu_preflight.py status live.")
     p_sync.add_argument("--host", default=None, help="Optional printer LAN IP when using --live.")
+    p_sync.add_argument("--trust-manual", action="store_true", help="Allow auto-adding unverified manual bays not already in inventory.")
 
     p_pal = sub.add_parser("palette", help="Creative ideation palette: loaded AMS slots + on-shelf swap colors.")
     p_pal.add_argument("--file", default=None, help="Custom spool_inventory.json path.")
@@ -2032,7 +3602,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         "inventory": cmd_inventory,
         "add": cmd_add,
         "low": cmd_low,
+        "alerts": cmd_alerts,
         "log-usage": cmd_log_usage,
+        "pin-slot": cmd_pin_slot,
+        "reconcile-history": cmd_reconcile_history,
         "mark-arrived": cmd_mark_arrived,
         "remove": cmd_remove,
         "sync-ams": cmd_sync_ams,

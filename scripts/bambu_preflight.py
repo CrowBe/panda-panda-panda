@@ -108,6 +108,14 @@ def _parse_hex_bitmask(raw: Any) -> Optional[int]:
         return None
 
 
+def _clean_rfid_id(raw: Any) -> Optional[str]:
+    """Return an uppercase RFID identifier, or None when absent or all-zeros."""
+    text = str(raw or "").strip().upper()
+    if not text or all(ch == "0" for ch in text):
+        return None
+    return text
+
+
 def slot_label(slot: int) -> str:
     """Bambu Studio style label for a 1-based global AMS slot: 1 -> A1, 5 -> B1."""
     idx = max(int(slot), 1) - 1
@@ -202,9 +210,26 @@ def normalize_printer_status(raw: Dict[str, Any], printer: Optional[str] = None)
             )
             bit = 1 << bit_index if tray_id >= 0 else 0
             present = bool(exist_mask & bit) if exist_mask is not None else (state in ACTIVE_TRAY_STATES or bool(tray_type))
-            rfid_verified = bool(bbl_mask & bit) if bbl_mask is not None else (not remain_unknown and bool(tray_type))
+            rfid_tag_uid = _clean_rfid_id(tray.get("tag_uid"))
+            rfid_uuid = _clean_rfid_id(tray.get("tray_uuid"))
+            tray_id_name = str(tray.get("tray_id_name") or "").strip() or None
+            has_rfid_fields = ("tag_uid" in tray) or ("tray_uuid" in tray) or ("tray_id_name" in tray)
+            if has_rfid_fields:
+                # Bambu sets tray_is_bbl_bits even on manually configured Bambu profiles (GFA00)
+                # whose RFID tag failed to read (all-zero tag_uid & tray_uuid, remain=-1).
+                rfid_verified = bool(present and tray_type and (rfid_tag_uid or rfid_uuid or tray_id_name))
+            else:
+                rfid_verified = bool(bbl_mask & bit) if bbl_mask is not None else (not remain_unknown and bool(tray_type))
             rfid_read_done = bool(read_done_mask & bit) if read_done_mask is not None else None
             needs_manual_assignment = bool(present and (not tray_type or state not in ACTIVE_TRAY_STATES))
+            if not present:
+                slot_assignment_source = "empty"
+            elif needs_manual_assignment:
+                slot_assignment_source = "unassigned"
+            elif rfid_verified:
+                slot_assignment_source = "rfid"
+            else:
+                slot_assignment_source = "manual"
             unit_slots.append(slot_num)
             slots.append(
                 {
@@ -221,6 +246,10 @@ def normalize_printer_status(raw: Dict[str, Any], printer: Optional[str] = None)
                     "present": present,
                     "rfid_verified": rfid_verified,
                     "rfid_read_done": rfid_read_done,
+                    "rfid_tag_uid": rfid_tag_uid,
+                    "rfid_uuid": rfid_uuid,
+                    "tray_id_name": tray_id_name,
+                    "slot_assignment_source": slot_assignment_source,
                     "needs_manual_assignment": needs_manual_assignment,
                     "remain_pct": remain_pct,
                     "tray_weight_g": round(weight_g, 1),

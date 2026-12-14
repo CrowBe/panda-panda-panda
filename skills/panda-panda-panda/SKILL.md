@@ -42,7 +42,7 @@ Match the user's request to a canonical verb and execute the corresponding secti
 | `print` | Verify bed camera clear, assign missed-RFID slots if needed, send silently via single-instance Bambu Studio, confirm `RUNNING`, then auto-show inline animated assembly/disconnect guide if needed | Yes |
 | `guide` | Build real-life stop-motion assembly MP4s (standard for multi-part assemblies), looping disconnect GIFs, or offline 60fps WebGL2 3D fallback and render inline in T3 HTML | Local files only |
 | `hardware` | Track parts in `~/.panda-panda-panda/hardware_inventory.json`, look up CAD dimensions and suggest builds from parts on hand | Local files only |
-| `spools` | Track owned filament spools (loaded + off-printer shelf) in `~/.panda-panda-panda/spool_inventory.json`, sync from live AMS, and plan minimum-swap palettes | Local files only |
+| `spools` | Track owned filament spools (loaded + off-printer shelf) in `~/.panda-panda-panda/spool_inventory.json`, pin mis-colored/unverified bays, reconcile AMS dropout history, plan minimum-swap palettes, and emit reorder/bay alerts | Local files only |
 | `troubleshoot` | Guided recovery (with inline animated disconnect GIFs when helpful) for AMS tangles/overloads, missed-RFID mapping, spool swaps, standing supports, or tight flexi joints | Guided physical / resume |
 | `doctor` | Check `bambu` CLI, Bambu Studio CLI, `cua-driver`, and optional 3D Python libs | No |
 

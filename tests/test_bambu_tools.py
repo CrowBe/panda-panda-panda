@@ -805,6 +805,41 @@ def test_preflight_decodes_tray_exist_bits_missed_rfid_and_ssdp_retry(tmp_path: 
     assert int(counter_file.read_text()) == 2
 
 
+def test_preflight_rejects_zeroed_rfid_tags_despite_bbl_bitmask() -> None:
+    raw = _sample_raw_status()
+    raw["ams"]["ams"]["tray_exist_bits"] = "f"
+    raw["ams"]["ams"]["tray_is_bbl_bits"] = "f"
+    raw["ams"]["ams"]["tray_read_done_bits"] = "f"
+    trays = raw["ams"]["ams"]["ams"][0]["tray"]
+    # Slot 1: real RFID tag UID + UUID + tray_id_name
+    trays[0]["tag_uid"] = "EE6356AF00000100"
+    trays[0]["tray_uuid"] = "B81E857C52284EF185FFB3D14C9D62D8"
+    trays[0]["tray_id_name"] = "A00-W01"
+    # Slot 3 & 4: manually configured Bambu profile with all-zero tag_uid & tray_uuid and remain=-1
+    trays[2]["tag_uid"] = "0000000000000000"
+    trays[2]["tray_uuid"] = "00000000000000000000000000000000"
+    trays[2]["tray_id_name"] = ""
+    trays[2]["tray_sub_brands"] = ""
+    trays[2]["remain"] = -1
+    trays[3]["tag_uid"] = "0000000000000000"
+    trays[3]["tray_uuid"] = "00000000000000000000000000000000"
+    trays[3]["tray_id_name"] = ""
+    trays[3]["tray_sub_brands"] = ""
+    trays[3]["remain"] = -1
+
+    norm = bambu_preflight.normalize_printer_status(raw)
+    s1, s3, s4 = norm["ams_slots"][0], norm["ams_slots"][2], norm["ams_slots"][3]
+    assert s1["rfid_verified"] is True
+    assert s1["rfid_uuid"] == "B81E857C52284EF185FFB3D14C9D62D8"
+    assert s1["slot_assignment_source"] == "rfid"
+    assert s3["rfid_verified"] is False
+    assert s3["rfid_uuid"] is None
+    assert s3["rfid_tag_uid"] is None
+    assert s3["slot_assignment_source"] == "manual"
+    assert s4["rfid_verified"] is False
+    assert s4["slot_assignment_source"] == "manual"
+
+
 def test_slice_gate_accepts_benign_success_string_and_reads_slice_info_metrics(tmp_path: Path) -> None:
     stl_a = _make_box_stl(tmp_path / "part.stl", 30.0, 30.0, 40.0)
     single_plate = tmp_path / "part_plate.3mf"

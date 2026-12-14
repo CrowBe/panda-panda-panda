@@ -141,8 +141,17 @@ python3 scripts/bambu_spools.py palette --live
 # Plan the minimum AMS swaps for a desired 4-color concept
 python3 scripts/bambu_spools.py plan-swaps --live --colors "Jade White,Red,Bambu Green,Pumpkin Orange"
 
-# Check low/critical/empty/unknown spools and print a deduplicated reorder list
+# Check low/critical/suspect-low/unknown spools and print a deduplicated reorder list
 python3 scripts/bambu_spools.py low --live
+
+# Emit actionable reorder, RFID/roller-dropout, and bay-mismatch alerts (add --notify for macOS notification)
+python3 scripts/bambu_spools.py alerts --live
+
+# Pin an AMS bay to the real physical spool if RFID drops out or touchscreen color is wrong (auto-clears on a new verified RFID tag)
+python3 scripts/bambu_spools.py pin-slot --slot A4 --id 10301 --notes "Touchscreen mis-colored; physical spool is Pumpkin Orange"
+
+# Reconcile historical Bambu snapshots for RFID UUIDs, repeated roller dropouts, and suspect-low alerts
+python3 scripts/bambu_spools.py reconcile-history
 
 # Deduct filament usage from a sliced .gcode.3mf (or manually with --id + --grams)
 python3 scripts/bambu_spools.py log-usage --from-3mf out/slice/plate.gcode.3mf --ams-status out/status.json

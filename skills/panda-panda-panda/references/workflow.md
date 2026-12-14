@@ -27,7 +27,7 @@ If local LAN SSDP misses, pass `--host` or export `BAMBU_HOST`:
 python3 "$SCRIPTS_ROOT/bambu_preflight.py" status --host "${BAMBU_HOST:?Set BAMBU_HOST to your printer LAN IP}"
 ```
 
-Check `state`, `print_error`, and each entry in `ams_slots[]`: `label`, `hex`, `type`, `present`, `rfid_verified`, `needs_manual_assignment`, `remain_grams`, and `remain_unknown`.
+Check `state`, `print_error`, and each entry in `ams_slots[]`: `label`, `hex`, `type`, `present`, `rfid_verified`, `rfid_uuid`, `slot_assignment_source` (`rfid`, `manual`, `unassigned`, `empty`), `needs_manual_assignment`, `remain_grams`, and `remain_unknown`. Also run `bambu_spools.py alerts --ams-status "$PPP_RUN_DIR/status.json"` and surface any `critical` or `warning` reorder/dropout alerts to the user right away.
 
 Slots are numbered across every AMS unit (`A1`-`A4` = 1-4, `B1`-`B4` = 5-8). On an H2D each slot also reports the `nozzle` its AMS feeds; save the output (`> "$PPP_RUN_DIR/status.json"`) for `pack --ams-status`. If `printer.profile` is `null` (printer reached by IP without announcing its model), add `--printer h2d` or export `PANDA_PRINTER=h2d`.
 
@@ -240,10 +240,19 @@ python3 "$SCRIPTS_ROOT/bambu_spools.py" palette --live
 # Plan the minimum AMS swaps for a desired 4-color concept
 python3 "$SCRIPTS_ROOT/bambu_spools.py" plan-swaps --live --colors "Jade White,Red,Bambu Green,Pumpkin Orange"
 
-# Check which spools are running low/critical/unknown and generate a reorder list (defaults: <=200g low, <=100g critical)
+# Check which spools are running low/critical/suspect-low/unknown and generate a reorder list (defaults: <=200g low, <=100g critical)
 python3 "$SCRIPTS_ROOT/bambu_spools.py" low --live
 
-# Deduct filament usage manually or directly from a sliced .gcode.3mf (keeps non-RFID and shelf spool weights accurate)
+# Surface severity-ordered reorder, RFID/roller-dropout, bay-mismatch, and delivery-due alerts (add --notify for macOS notification)
+python3 "$SCRIPTS_ROOT/bambu_spools.py" alerts --live
+
+# Pin an AMS bay to its true physical spool when RFID fails or touchscreen color is mis-assigned (auto-clears on new verified RFID)
+python3 "$SCRIPTS_ROOT/bambu_spools.py" pin-slot --slot A4 --id 10301 --notes "Touchscreen color mis-set; physical spool is Pumpkin Orange"
+
+# Scan Bambu LAN snapshot history for RFID UUIDs, repeated roller dropouts, and suspect-low spools (optionally correlate sliced .3mf files)
+python3 "$SCRIPTS_ROOT/bambu_spools.py" reconcile-history
+
+# Deduct filament usage manually or directly from a sliced .gcode.3mf (keeps non-RFID and shelf spool weights accurate; add --job-key for idempotency)
 python3 "$SCRIPTS_ROOT/bambu_spools.py" log-usage --from-3mf "$SLICE_OUT_DIR/plate.gcode.3mf" --ams-status "$PPP_RUN_DIR/status.json"
 python3 "$SCRIPTS_ROOT/bambu_spools.py" log-usage --id 10501 --grams 48.5 --assume-full
 ```
