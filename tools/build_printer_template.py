@@ -16,6 +16,8 @@ Usage:
     git clone --depth 1 --branch v02.09.02.62 https://github.com/bambulab/BambuStudio
     python3 tools/build_printer_template.py --studio-src BambuStudio --printer h2d \
         --output data/bambu_h2d_project_settings_template.json
+
+An installed macOS Bambu Studio works too: `--studio-src /Applications/BambuStudio.app/Contents`.
 """
 
 from __future__ import annotations
@@ -178,7 +180,7 @@ def build(studio_src: Path, printer_key: str, reference_template: Path) -> Dict[
             # automatic nozzle grouping has room; `pack --ams-status` replaces it with the real layout.
             "extruder_ams_count": ["1#0|4#1"] * n_ext,
             "curr_bed_type": spec["bed_type"],
-            "wipe_tower_x": [f"{tower_pos[0] * bed_x:.3f}"],
+            "wipe_tower_x": [spec.get("wipe_tower_x") or f"{tower_pos[0] * bed_x:.3f}"],
             "wipe_tower_y": [spec["wipe_tower_y"]],
             "enable_prime_tower": "1",
             "timelapse_type": "0",
@@ -189,6 +191,11 @@ def build(studio_src: Path, printer_key: str, reference_template: Path) -> Dict[
         for key in sorted(FILAMENT_DEV_KEYS)
         if isinstance(filament.get(key), list) and key in out
     ]
+    if n_ext == 1:
+        # Single-nozzle printers serialize these like the P2S template: a scalar flush multiplier and no
+        # per-nozzle AMS layout.
+        project_values["flush_multiplier"] = "0.80"
+        project_values["extruder_ams_count"] = list(reference["extruder_ams_count"])
     # Pipeline tuning the P2S template already carries, so every printer slices with the same defaults.
     project_values.update({key: reference[key] for key in PIPELINE_TUNED_KEYS})
     out.update(project_values)
@@ -220,6 +227,16 @@ def profiles_filament_id(profiles: Profiles, name: str) -> str:
 
 
 TEMPLATE_SPECS: Dict[str, Dict[str, str]] = {
+    # The A1's official default_wipe_tower_pos is 0x1 (back-left corner), which would put the tower on the
+    # plate edge; keep it inside the plate at the P2S template's back-left-of-center spot instead.
+    "a1": {
+        "machine": "Bambu Lab A1 0.4 nozzle",
+        "base_process": "0.20mm Standard @BBL A1",
+        "filament": "Bambu PLA Basic @BBL A1",
+        "bed_type": "Textured PEI Plate",
+        "wipe_tower_x": "15.000",
+        "wipe_tower_y": "206.362",
+    },
     "h2d": {
         "machine": "Bambu Lab H2D 0.4 nozzle",
         "base_process": "0.20mm Standard @BBL H2D",

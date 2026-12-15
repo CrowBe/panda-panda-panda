@@ -1,6 +1,6 @@
 # Bambu Studio printer profiles
 
-The H2D and P2S project templates contain settings and machine G-code
+The H2D, P2S and A1 project templates contain settings and machine G-code
 from [Bambu Studio](https://github.com/bambulab/BambuStudio), distributed
 under the [GNU Affero General Public License v3](BambuStudio-LICENSE.txt).
 
@@ -9,3 +9,9 @@ It combines the [v02.09.02.62 profiles](https://github.com/bambulab/BambuStudio/
 with project defaults, eight filament slots, nozzle mappings and flush volumes.
 The repository's `tools/build_printer_template.py` contains the conversion
 code and instructions for regenerating the template.
+
+On 2026-12-13, Buğra Canata (@bcanata) contributed the A1 template, generated
+with the same tool from the
+[v02.09.02.65 profiles](https://github.com/bambulab/BambuStudio/tree/v02.09.02.65/resources/profiles/BBL)
+(as shipped in Bambu Studio 02.09.02.65 for macOS), with four filament slots.
+Its `version` key keeps the project format value of the P2S reference template.

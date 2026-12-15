@@ -96,7 +96,7 @@ def test_zero_hardcoded_private_lan_ips_or_serials() -> None:
         re.compile(r"\b22E[0-9A-Z]{10,}\b"),
     ]
     for path in REPO_ROOT.rglob("*"):
-        if not path.is_file() or ".git" in path.parts or "__pycache__" in path.parts:
+        if not path.is_file() or ".git" in path.parts or "__pycache__" in path.parts or any(p.startswith(".venv") for p in path.parts):
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
         for pat in forbidden:

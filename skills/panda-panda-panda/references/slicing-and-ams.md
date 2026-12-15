@@ -12,6 +12,7 @@ These rules encode Bambu Studio P2S `.3mf` internals, CLI slicing quirks, and mu
   - `0.24mm Standard @BBL P2S` (fast overnight multi-object plates and blocky voxel/relief builds)
   - `0.28mm Extra Draft @BBL P2S`
 - On an H2D (`--printer h2d`) the same two keys take `@BBL H2D` presets: `0.08mm Extra Fine` (HueForge), `0.12mm Fine`, `0.16mm Balanced Quality`, `0.16mm Standard`, `0.20mm Balanced Strength`, `0.20mm Standard`, `0.24mm Standard`. The packer also applies each H2D preset's own speeds and shell counts from `data/bambu_h2d_project_settings_template.json`. See `references/printers.md`.
+- On an A1 (`--printer a1`) the same two keys take `@BBL A1` presets (`0.08mm High Quality @BBL A1` for HueForge, `0.24mm Draft @BBL A1` for art/functional, plus the full 10-preset `@BBL A1` set) from `data/bambu_a1_project_settings_template.json`, with the Prime Tower parked back-left at `X 15, Y 206` so it stays clear of the plate edge and default center. See `references/printers.md`.
 - Never invent custom preset names that do not exist in Bambu Studio's system directory; Bambu Studio silently falls back to `0.20mm Standard` and drops your settings.
 - `bambu_3mf_pack.py` bundles a sanitized P2S `project_settings.config` template at `data/bambu_p2s_project_settings_template.json` (deployed to `~/.panda-panda-panda/data/bambu_p2s_project_settings_template.json` on install, overridable via `--template-3mf` or `--template-json`).
 - For 0.08 mm 100%-dense HueForge/color-blended flat slabs, set `sparse_infill_density: "100%"` and `sparse_infill_pattern: "alignedrectilinear"` (never `rectilinear`, which Bambu Studio flags/warns on at 100% density).
@@ -45,7 +46,7 @@ These rules encode Bambu Studio P2S `.3mf` internals, CLI slicing quirks, and mu
 
 ## 6. Build-plate layout, Prime Tower, and multi-set swap-sharing economics
 
-- P2S build volume is `256 x 256 x 256 mm` (keep parts inside `[5..251]` XY margin and maintain >= 6 mm clearance between objects).
+- P2S and A1 build volumes are `256 x 256 x 256 mm` (keep parts inside `[5..251]` XY margin and maintain >= 6 mm clearance between objects; P2S defaults the Prime Tower back-right around `[162..203, 203..252]`, while A1 parks it back-left at `X 15, Y 206`).
 - H2D plate is `350 x 320 mm`, but the left nozzle only reaches X `0-325` (`320 mm` tall) and the right nozzle X `25-350` (`325 mm` tall). Parts printed by both nozzles must stay within X `25-325`; the default Prime Tower sits back-right at about `[222..288, 246..320]`. `audit` enforces all of this.
 - What the Prime Tower is and why to keep it: after each AMS filament swap, the printer purges the bulk of the old color out the rear poop chute, then prints a small pass on the Prime Tower to re-stabilize nozzle pressure and wipe stringing before touching the visible model wall. Keep Prime Tower enabled for multi-color cosmetic prints and reserve a clear corner (default back-right `[162..203, 203..252]` with brim and rib).
 - Layer-sharing economics for multi-object and multi-set builds (for example making 2+ plaques for siblings):
@@ -59,5 +60,5 @@ These rules encode Bambu Studio P2S `.3mf` internals, CLI slicing quirks, and mu
   - Assign the filament type (`Bambu PLA Basic`) and color in Bambu Studio's Device tab before opening the Send dialog; otherwise Bambu Studio silently hides that slot and maps its color onto another loaded slot (e.g. Blue -> White).
 - `bambu_preflight.py runway` compares per-slot `total_used_g` from `result.json` (or `Metadata/slice_info.config` inside a sliced `.gcode.3mf`) against live `remain_grams` (`tray_weight_g * remain_pct / 100`) with a 15% safety buffer, and automatically retries once on transient LAN SSDP misses.
 - Unsliced `.3mf` files do not contain gram totals; `runway` fails closed on them rather than guessing.
-- Active spool state in the extruder reports `state == 27` (idle loaded slots report `state == 11`); both are valid ready states.
-- Non-RFID or manually assigned spools report `remain_pct == -1`; `runway` flags `UNKNOWN_RUNWAY` so you verify the physical spool before printing.
+- Active spool state in the extruder reports `state == 27` (idle loaded slots report `state == 11`); both are valid ready states. On an A1 + AMS lite, seated hand-assigned non-RFID spools can report `state == 3` (or omit `state`), so `bambu_preflight.py` treats seated AMS lite trays with assigned material and valid non-transparent color (outside dropout states `9`/`25`) as ready.
+- Non-RFID or manually assigned spools report `remain_pct == -1` or `tray_weight == 0` (the A1 sends `remain == 100` with `tray_weight == 0`); `runway` flags `UNKNOWN_RUNWAY` rather than assuming a 1 kg spool so you verify the physical spool before printing.

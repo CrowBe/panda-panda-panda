@@ -32,6 +32,43 @@ DEFAULT_BAMBU_CLI_CANDIDATES = (
 )
 DEFAULT_BAMBU_STUDIO_BIN = Path("/Applications/BambuStudio.app/Contents/MacOS/BambuStudio")
 ACTIVE_TRAY_STATES = frozenset({11, 27})  # 11=idle loaded RFID/ready, 27=currently active in extruder
+DROPOUT_TRAY_STATES = frozenset({9, 25})  # 9/25=AMS roller/RFID dropout states
+
+
+def _has_valid_tray_color(raw: Any) -> bool:
+    """Return True when raw tray_color or normalized hex is a valid, non-transparent color."""
+    text = str(raw or "").strip().lstrip("#").upper()
+    if len(text) == 8:
+        # Alpha 00 (for example "00000000") marks an unassigned/empty color in Bambu telemetry.
+        if text[6:] == "00":
+            return False
+        text = text[:6]
+    return len(text) == 6 and all(ch in "0123456789ABCDEF" for ch in text)
+
+
+def _tray_ready(
+    state: int,
+    tray_type: str,
+    present: Optional[bool],
+    ams_type: Optional[str],
+    has_color: bool = True,
+) -> bool:
+    """A tray is ready when present (or omitted in legacy status) and either in an active state,
+    or (AMS lite only) seated with an assigned material and valid color outside dropout states.
+
+    A1s with an AMS lite were observed reporting state=3 (or no state at all) for seated non-RFID spools that had
+    been assigned a material, so state alone cannot tell an assigned spool from an unassigned one there. Bambu Studio
+    likewise treats a tray as ready once it has a color and a material type, without consulting `state`
+    (DevAmsTray::is_tray_info_ready). The fallback is limited to AMS lite units, excludes dropout states (9/25),
+    and requires both presence and valid color so emptied or unassigned trays never pass.
+    """
+    if present is False:
+        return False
+    if state in ACTIVE_TRAY_STATES:
+        return True
+    if state in DROPOUT_TRAY_STATES:
+        return False
+    return ams_type == "ams_lite" and bool(present and tray_type and has_color)
 DEFAULT_SPOOL_WEIGHT_G = 1000.0
 # AMS unit `info` bitfield (hex string): bits 0-3 = unit type, bits 8-11 = extruder the unit feeds (0xE = none).
 AMS_TYPE_NAMES = {1: "ams", 2: "ams_lite", 3: "ams_2_pro", 4: "ams_ht"}
@@ -203,28 +240,45 @@ def normalize_printer_status(raw: Dict[str, Any], printer: Optional[str] = None)
                 label = f"{unit_label}{tray_id + 1}"
             state = _safe_int(tray.get("state"), 0)
             tray_type = str(tray.get("tray_type") or "").strip()
+            has_color = _has_valid_tray_color(tray.get("tray_color"))
             remain_pct = _safe_int(tray.get("remain"), -1)
-            weight_g = _safe_float(tray.get("tray_weight"), DEFAULT_SPOOL_WEIGHT_G)
+            raw_weight_val = tray.get("tray_weight")
+            has_raw_weight = "tray_weight" in tray and raw_weight_val not in (None, "")
+            weight_g = _safe_float(raw_weight_val, DEFAULT_SPOOL_WEIGHT_G)
+            weight_unknown = has_raw_weight and weight_g <= 0
             if weight_g <= 0:
                 weight_g = DEFAULT_SPOOL_WEIGHT_G
-            remain_unknown = remain_pct < 0
+            # A reported spool weight of 0 means no remaining grams can be derived (Bambu Studio's
+            # get_filament_remain_weight returns nothing for it); an A1 sends remain=100 with it for every
+            # hand-assigned spool, which the 1000 g default would otherwise turn into a full spool.
+            remain_unknown = remain_pct < 0 or weight_unknown
             remain_grams: Optional[float] = (
                 None if remain_unknown else round(weight_g * float(remain_pct) / 100.0, 1)
             )
             bit = 1 << bit_index if tray_id >= 0 else 0
             present = bool(exist_mask & bit) if exist_mask is not None else (state in ACTIVE_TRAY_STATES or bool(tray_type))
+            raw_tag_supplied = "tag_uid" in tray and tray.get("tag_uid") is not None
             rfid_tag_uid = _clean_rfid_id(tray.get("tag_uid"))
             rfid_uuid = _clean_rfid_id(tray.get("tray_uuid"))
             tray_id_name = str(tray.get("tray_id_name") or "").strip() or None
-            has_rfid_fields = ("tag_uid" in tray) or ("tray_uuid" in tray) or ("tray_id_name" in tray)
-            if has_rfid_fields:
-                # Bambu sets tray_is_bbl_bits even on manually configured Bambu profiles (GFA00)
-                # whose RFID tag failed to read (all-zero tag_uid & tray_uuid, remain=-1).
-                rfid_verified = bool(present and tray_type and (rfid_tag_uid or rfid_uuid or tray_id_name))
+            if raw_tag_supplied:
+                # Bambu Studio (DevFilaSystem::IsBBL_Filament) treats tag_uid as authoritative:
+                # an explicitly supplied empty/all-zero tag_uid means no RFID tag was read, even when
+                # tray_is_bbl_bits or stale tray_uuid/tray_id_name remain.
+                if not rfid_tag_uid:
+                    rfid_uuid = None
+                    tray_id_name = None
+                rfid_verified = bool(present and tray_type and rfid_tag_uid)
+            elif ("tray_uuid" in tray) or ("tray_id_name" in tray):
+                rfid_verified = bool(present and tray_type and (rfid_uuid or tray_id_name))
+            elif unit_info["type"] == "ams_lite":
+                # AMS lite sets tray_is_bbl_bits even for hand-assigned generic spools.
+                rfid_verified = False
             else:
                 rfid_verified = bool(bbl_mask & bit) if bbl_mask is not None else (not remain_unknown and bool(tray_type))
             rfid_read_done = bool(read_done_mask & bit) if read_done_mask is not None else None
-            needs_manual_assignment = bool(present and (not tray_type or state not in ACTIVE_TRAY_STATES))
+            ready = _tray_ready(state, tray_type, present, unit_info["type"], has_color=has_color)
+            needs_manual_assignment = bool(present and (not tray_type or not ready))
             if not present:
                 slot_assignment_source = "empty"
             elif needs_manual_assignment:
@@ -240,6 +294,7 @@ def normalize_printer_status(raw: Dict[str, Any], printer: Optional[str] = None)
                     "label": label,
                     "ams_id": ams_id,
                     "tray_id": tray_id,
+                    "ams_type": unit_info["type"],
                     "nozzle": nozzle.label if nozzle else None,
                     "extruder": nozzle.extruder if nozzle else None,
                     "hex": _normalize_hex_color(tray.get("tray_color")),
@@ -957,14 +1012,20 @@ def evaluate_runway(
             checks.append({"slot": slot, "required_g": needed, "buffered_g": buffered, "status": "BLOCKED", "reason": msg})
             continue
 
-        if state not in ACTIVE_TRAY_STATES:
-            msg = f"Slot {name} state={state} is not loaded/ready (expected 11 or 27)."
+        present = info.get("present") if "present" in info else None
+        has_color = _has_valid_tray_color(info.get("hex")) if "hex" in info else True
+        if not _tray_ready(state, str(info.get("type") or ""), present, info.get("ams_type"), has_color=has_color):
+            if present is False:
+                msg = f"Slot {name} is empty (present=false, state={state})."
+            else:
+                msg = f"Slot {name} state={state} is not loaded/ready (expected 11 or 27)."
             blockers.append(msg)
             checks.append({"slot": slot, "required_g": needed, "buffered_g": buffered, "status": "BLOCKED", "reason": msg})
             continue
 
         if info.get("remain_unknown") or info.get("remain_grams") is None:
-            msg = f"Slot {name} reports remain=-1 (non-RFID or unmeasured spool); verify physically >= {buffered}g."
+            reported = "reports remain=-1" if _safe_int(info.get("remain_pct"), -1) < 0 else "has no measured remaining amount"
+            msg = f"Slot {name} {reported} (non-RFID or unmeasured spool); verify physically >= {buffered}g."
             warnings.append(msg)
             checks.append({"slot": slot, "required_g": needed, "buffered_g": buffered, "status": "UNKNOWN_RUNWAY", "reason": msg})
             continue

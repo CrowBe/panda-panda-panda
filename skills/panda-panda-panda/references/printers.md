@@ -1,4 +1,4 @@
-# Printer Profiles: P2S and H2D
+# Printer Profiles: P2S, H2D and A1
 
 Every script takes the target printer from `--printer`, then the plate manifest's `"printer"` key, then `$PANDA_PRINTER`, then defaults to `p2s`. `bambu_printers.py` prints the profiles the scripts use:
 
@@ -6,17 +6,21 @@ Every script takes the target printer from `--printer`, then the plate manifest'
 python3 "$SCRIPTS_ROOT/bambu_printers.py" --printer h2d
 ```
 
-| | P2S (`p2s`) | H2D (`h2d`) |
-|---|---|---|
-| Nozzles | 1 | 2 (left = Bambu Studio extruder 1, right = extruder 2) |
-| Plate | `256 x 256 mm` | `350 x 320 mm` |
-| Reach | whole plate, `256 mm` tall | left nozzle X `0-325`, `320 mm` tall; right nozzle X `25-350`, `325 mm` tall |
-| Filament slots | 4 (one AMS) | 8 (two AMS units: A = 1-4, B = 5-8) |
-| Presets | `@BBL P2S` | `@BBL H2D` |
-| Default object position | `128, 128` | `105, 160` |
-| Template | `data/bambu_p2s_project_settings_template.json` | `data/bambu_h2d_project_settings_template.json` |
+| | P2S (`p2s`) | H2D (`h2d`) | A1 (`a1`) |
+|---|---|---|---|
+| Nozzles | 1 | 2 (left = Bambu Studio extruder 1, right = extruder 2) | 1 |
+| Plate | `256 x 256 mm` | `350 x 320 mm` | `256 x 256 mm` |
+| Reach | whole plate, `256 mm` tall | left nozzle X `0-325`, `320 mm` tall; right nozzle X `25-350`, `325 mm` tall | whole plate, `256 mm` tall |
+| Filament slots | 4 (one AMS) | 8 (two AMS units: A = 1-4, B = 5-8) | 4 (AMS lite) |
+| Presets | `@BBL P2S` | `@BBL H2D` | `@BBL A1` |
+| Default object position | `128, 128` | `105, 160` | `128, 128` |
+| Template | `data/bambu_p2s_project_settings_template.json` | `data/bambu_h2d_project_settings_template.json` | `data/bambu_a1_project_settings_template.json` |
 
 A packed `.3mf` records its printer, so `audit`, `bambu_cad_preview.py inspect`, and `bambu_slice_gate.py` read it from the file. Only `pack` and `bambu_preflight.py status` need to be told (and `status` detects it when the printer announces its model on the LAN).
+
+## A1 (`a1`)
+
+Single nozzle, AMS lite with 4 slots, `256 x 256 x 256 mm`, so every P2S rule applies; only the presets differ (`0.08mm Extra Fine`, `0.08mm High Quality`, `0.12mm Fine`, `0.12mm High Quality`, `0.16mm High Quality`, `0.16mm Optimal`, `0.20mm Standard`, `0.20mm Strength`, `0.24mm Draft`, `0.28mm Extra Draft`, all `@BBL A1`). HueForge mode defaults to `0.08mm High Quality @BBL A1`, art/functional to `0.24mm Draft @BBL A1`. The template uses the Textured PEI Plate with the Prime Tower at the back-left (`X 15, Y 206`). An AMS lite reports `state=3` (or no `state`) for seated, hand-assigned non-RFID spools and sets `tray_is_bbl_bits` for them, so on AMS lite units a seated tray with an assigned material and valid non-transparent color (outside dropout states `9`/`25`) counts as ready, and an explicitly supplied `tag_uid` is authoritative for `rfid_verified` on every printer. Hand-assigned spools report no real remaining amount (`remain=100`, `tray_weight=0`), so `--check-runway` returns `UNKNOWN_RUNWAY`: ask the user to confirm each used spool holds at least the buffered grams before sending. LAN auto-detection of the model is unverified, so set `PANDA_PRINTER=a1`. The A1 mini is a different machine and is not supported.
 
 ## H2D rules
 

@@ -1296,12 +1296,20 @@ def _extract_ams_bays(
                 remain = None
         # Only override rfid_verified when raw MQTT tag_uid/tray_uuid strings are explicitly present (e.g. "0000...");
         # preserve preflight's explicit rfid_verified decision when normalized rfid_tag_uid/rfid_uuid are None.
-        raw_tag_present = ("tag_uid" in raw and raw.get("tag_uid") is not None) or ("tray_uuid" in raw and raw.get("tray_uuid") is not None)
-        if raw_tag_present:
-            rfid_verified = bool(raw.get("rfid_verified", False) and (rfid_tag_uid or rfid_uuid or tray_id_name))
+        raw_tag_supplied = "tag_uid" in raw and raw.get("tag_uid") is not None
+        raw_uuid_supplied = "tray_uuid" in raw and raw.get("tray_uuid") is not None
+        if raw_tag_supplied:
+            if not rfid_tag_uid:
+                rfid_uuid = None
+                tray_id_name = None
+            rfid_verified = bool(raw.get("rfid_verified", False) and rfid_tag_uid)
+        elif raw_uuid_supplied:
+            rfid_verified = bool(raw.get("rfid_verified", False) and (rfid_uuid or tray_id_name))
         else:
             rfid_verified = bool(raw.get("rfid_verified", False))
         src = str(raw.get("slot_assignment_source") or ("rfid" if rfid_verified else "manual"))
+        if not rfid_verified and src == "rfid":
+            src = "manual"
         assigned.append({
             "slot": slot_num,
             "label": label,
@@ -1328,7 +1336,7 @@ def _find_matching_spools_for_slot(
     include_empty: bool = True,
 ) -> List[Dict[str, Any]]:
     """Return all compatible matching spools for a slot (exact RFID UUID first, then hex+sub-material)."""
-    s_uuid = _clean_rfid_id(slot.get("rfid_uuid"))
+    s_uuid = _clean_rfid_id(slot.get("rfid_uuid")) if slot.get("rfid_verified", True) else None
     if s_uuid:
         uuid_hits = [
             sp for sp in spools
@@ -3139,17 +3147,25 @@ def _parse_snapshot_trays(snap: Dict[str, Any]) -> Tuple[str, str, List[Dict[str
             rfid_tag_uid = _clean_rfid_id(slot.get("rfid_tag_uid") or slot.get("tag_uid"))
             rfid_uuid = _clean_rfid_id(slot.get("rfid_uuid") or slot.get("tray_uuid"))
             tray_id_name = str(slot.get("tray_id_name") or "").strip() or None
-            raw_tag_present = ("tag_uid" in slot and slot.get("tag_uid") is not None) or ("tray_uuid" in slot and slot.get("tray_uuid") is not None)
-            if raw_tag_present:
-                rfid_verified = bool(present and mat and (rfid_tag_uid or rfid_uuid or tray_id_name))
+            raw_tag_supplied = "tag_uid" in slot and slot.get("tag_uid") is not None
+            raw_uuid_supplied = "tray_uuid" in slot and slot.get("tray_uuid") is not None
+            if raw_tag_supplied:
+                if not rfid_tag_uid:
+                    rfid_uuid = None
+                    tray_id_name = None
+                rfid_verified = bool(present and mat and rfid_tag_uid)
+            elif raw_uuid_supplied:
+                rfid_verified = bool(present and mat and (rfid_uuid or tray_id_name))
             else:
                 rfid_verified = bool(slot.get("rfid_verified", False))
             norm_hex = None
             if raw_hex:
-                try:
-                    norm_hex = normalize_hex(raw_hex)
-                except SpoolError:
-                    norm_hex = None
+                stripped_hex = raw_hex.lstrip("#").upper()
+                if not (len(stripped_hex) == 8 and stripped_hex[6:] == "00"):
+                    try:
+                        norm_hex = normalize_hex(raw_hex)
+                    except SpoolError:
+                        norm_hex = None
             remain_g = None
             if not slot.get("remain_unknown") and slot.get("remain_grams") is not None:
                 try:
@@ -3160,7 +3176,13 @@ def _parse_snapshot_trays(snap: Dict[str, Any]) -> Tuple[str, str, List[Dict[str
                     remain_g = None
             if not present and state not in (9, 25):
                 mode = "empty"
-            elif bool(slot.get("needs_manual_assignment")) or not mat or not norm_hex or state in (9, 25):
+            elif (
+                bool(slot.get("needs_manual_assignment"))
+                or slot.get("slot_assignment_source") == "unassigned"
+                or not mat
+                or not norm_hex
+                or state in (9, 25)
+            ):
                 mode = "dropped_blank"
             elif rfid_verified:
                 mode = "rfid"
@@ -3194,7 +3216,7 @@ def _parse_snapshot_trays(snap: Dict[str, Any]) -> Tuple[str, str, List[Dict[str
         except ValueError:
             exist_mask = None
 
-    decoded_units: List[Tuple[int, bool, Dict[str, Any]]] = []
+    decoded_units: List[Tuple[int, bool, str, Dict[str, Any]]] = []
     for u_pos, unit in enumerate(units):
         if not isinstance(unit, dict):
             continue
@@ -3212,14 +3234,15 @@ def _parse_snapshot_trays(snap: Dict[str, Any]) -> Tuple[str, str, List[Dict[str
         if type_code not in AMS_TYPE_NAMES:
             type_code = AMS_HT_TYPE if ams_id >= AMS_HT_FIRST_ID else 0
         is_ht = type_code == AMS_HT_TYPE
-        decoded_units.append((ams_id, is_ht, unit))
+        ams_type = AMS_TYPE_NAMES.get(type_code, "ams")
+        decoded_units.append((ams_id, is_ht, ams_type, unit))
 
     regular_units = sorted((u for u in decoded_units if not u[1]), key=lambda u: u[0])
     ht_units = sorted((u for u in decoded_units if u[1]), key=lambda u: u[0])
     ht_first_slot = 4 * (max((u[0] for u in regular_units), default=-1) + 1) + 1
 
     trays_out = []
-    for ams_id, is_ht, unit in regular_units + ht_units:
+    for ams_id, is_ht, ams_type, unit in regular_units + ht_units:
         ht_index = max(ams_id - AMS_HT_FIRST_ID, 0) if is_ht else 0
         unit_label = f"HT-{chr(ord('A') + max(ht_index, 0))}" if is_ht else chr(ord("A") + max(ams_id, 0))
         for t_idx, tray in enumerate(unit.get("tray") or []):
@@ -3248,10 +3271,13 @@ def _parse_snapshot_trays(snap: Dict[str, Any]) -> Tuple[str, str, List[Dict[str
             raw_hex = str(tray.get("tray_color") or "").strip()
             norm_hex = None
             if raw_hex:
-                try:
-                    norm_hex = normalize_hex(raw_hex)
-                except SpoolError:
-                    norm_hex = None
+                stripped_hex = raw_hex.lstrip("#").upper()
+                if not (len(stripped_hex) == 8 and stripped_hex[6:] == "00"):
+                    try:
+                        norm_hex = normalize_hex(raw_hex)
+                    except SpoolError:
+                        norm_hex = None
+            raw_tag_supplied = "tag_uid" in tray and tray.get("tag_uid") is not None
             rfid_tag_uid = _clean_rfid_id(tray.get("tag_uid"))
             rfid_uuid = _clean_rfid_id(tray.get("tray_uuid"))
             tray_id_name = str(tray.get("tray_id_name") or "").strip() or None
@@ -3262,14 +3288,22 @@ def _parse_snapshot_trays(snap: Dict[str, Any]) -> Tuple[str, str, List[Dict[str
                 try:
                     rp = int(remain_raw)
                     if rp >= 0:
-                        wt = float(tray.get("tray_weight") or DEFAULT_SPOOL_WEIGHT_G)
-                        if wt <= 0:
-                            wt = DEFAULT_SPOOL_WEIGHT_G
-                        remain_g = round(wt * float(rp) / 100.0, 1)
+                        raw_wt = tray.get("tray_weight")
+                        has_raw_wt = "tray_weight" in tray and raw_wt not in (None, "")
+                        wt = float(raw_wt) if has_raw_wt else DEFAULT_SPOOL_WEIGHT_G
+                        if wt > 0:
+                            remain_g = round(wt * float(rp) / 100.0, 1)
                 except (TypeError, ValueError):
                     remain_g = None
-            has_rfid = bool(mat and norm_hex and (rfid_tag_uid or rfid_uuid or tray_id_name))
-            if state in (9, 25) or (present and (not mat or not norm_hex or state not in ACTIVE_TRAY_STATES)):
+            if raw_tag_supplied:
+                if not rfid_tag_uid:
+                    rfid_uuid = None
+                    tray_id_name = None
+                has_rfid = bool(present and mat and norm_hex and rfid_tag_uid)
+            else:
+                has_rfid = bool(present and mat and norm_hex and (rfid_uuid or tray_id_name))
+            tray_ready = (state in ACTIVE_TRAY_STATES) or (ams_type == "ams_lite" and bool(present and mat and norm_hex))
+            if state in (9, 25) or (present and (not mat or not norm_hex or not tray_ready)):
                 mode = "dropped_blank"
             elif not present:
                 mode = "empty"

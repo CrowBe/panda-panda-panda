@@ -60,6 +60,20 @@ _P2S_PRESETS = frozenset(
         "0.28mm Extra Draft @BBL P2S",
     }
 )
+_A1_PRESETS = frozenset(
+    {
+        "0.08mm Extra Fine @BBL A1",
+        "0.08mm High Quality @BBL A1",
+        "0.12mm Fine @BBL A1",
+        "0.12mm High Quality @BBL A1",
+        "0.16mm High Quality @BBL A1",
+        "0.16mm Optimal @BBL A1",
+        "0.20mm Standard @BBL A1",
+        "0.20mm Strength @BBL A1",
+        "0.24mm Draft @BBL A1",
+        "0.28mm Extra Draft @BBL A1",
+    }
+)
 _H2D_PRESETS = frozenset(
     {
         "0.08mm Extra Fine @BBL H2D",
@@ -90,6 +104,24 @@ PRINTERS: Dict[str, PrinterProfile] = {
         default_center=(128.0, 128.0),
         prime_tower_defaults=(164.864, 206.362, 35.0),
     ),
+    # Bed-slinger with an AMS lite (4 slots, no chamber). Same 256 mm cube as the P2S.
+    "a1": PrinterProfile(
+        key="a1",
+        name="Bambu Lab A1",
+        model_ids=("N2S",),
+        presets=_A1_PRESETS,
+        default_presets={
+            "hueforge": "0.08mm High Quality @BBL A1",
+            "art": "0.24mm Draft @BBL A1",
+            "functional": "0.24mm Draft @BBL A1",
+        },
+        bed_mm=(256.0, 256.0, 256.0),
+        nozzles=(Nozzle(extruder=1, label="main", device_id=0, x_range=(0.0, 256.0), max_z=256.0),),
+        template_name="bambu_a1_project_settings_template.json",
+        max_filaments=4,
+        default_center=(128.0, 128.0),
+        prime_tower_defaults=(15.0, 206.362, 35.0),
+    ),
     # Dual nozzle: each nozzle misses a 25 mm strip on the far side of the 350 mm plate, and the left
     # nozzle tops out 5 mm lower (extruder_printable_area / extruder_printable_height in Bambu Studio).
     "h2d": PrinterProfile(
@@ -116,6 +148,9 @@ PRINTERS: Dict[str, PrinterProfile] = {
 
 _ALIASES = {profile.name.lower(): key for key, profile in PRINTERS.items()}
 _ALIASES.update({model.lower(): key for key, profile in PRINTERS.items() for model in profile.model_ids})
+
+# Words after a supported model name that make it a different machine.
+_OTHER_MACHINE_SUFFIXES = ("pro", "mini")
 
 # Bambu Studio paint_color codes for filament slots 1-16.
 SLOT_TO_PAINT_CODE: Dict[int, str] = {1: "4", 2: "8"}
@@ -165,8 +200,8 @@ def printer_from_model(model: Any) -> Optional[PrinterProfile]:
     if text in _ALIASES:
         return PRINTERS[_ALIASES[text]]
     for alias in sorted(_ALIASES, key=len, reverse=True):
-        # "Bambu Lab H2D 0.4 nozzle" is an H2D; "Bambu Lab H2D Pro" is a different machine.
-        if text.startswith(alias + " ") and not text[len(alias) :].strip().startswith("pro"):
+        # "Bambu Lab H2D 0.4 nozzle" is an H2D; "Bambu Lab H2D Pro" and "Bambu Lab A1 mini" are different machines.
+        if text.startswith(alias + " ") and not text[len(alias) :].strip().startswith(_OTHER_MACHINE_SUFFIXES):
             return PRINTERS[_ALIASES[alias]]
     return None
 

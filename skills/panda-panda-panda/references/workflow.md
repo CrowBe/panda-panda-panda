@@ -29,7 +29,7 @@ python3 "$SCRIPTS_ROOT/bambu_preflight.py" status --host "${BAMBU_HOST:?Set BAMB
 
 Check `state`, `print_error`, and each entry in `ams_slots[]`: `label`, `hex`, `type`, `present`, `rfid_verified`, `rfid_uuid`, `slot_assignment_source` (`rfid`, `manual`, `unassigned`, `empty`), `needs_manual_assignment`, `remain_grams`, and `remain_unknown`. Also run `bambu_spools.py alerts --ams-status "$PPP_RUN_DIR/status.json"` and surface any `critical` or `warning` reorder/dropout alerts to the user right away.
 
-Slots are numbered across every AMS unit (`A1`-`A4` = 1-4, `B1`-`B4` = 5-8). On an H2D each slot also reports the `nozzle` its AMS feeds; save the output (`> "$PPP_RUN_DIR/status.json"`) for `pack --ams-status`. If `printer.profile` is `null` (printer reached by IP without announcing its model), add `--printer h2d` or export `PANDA_PRINTER=h2d`.
+Slots are numbered across every AMS unit (`A1`-`A4` = 1-4, `B1`-`B4` = 5-8). On an H2D each slot also reports the `nozzle` its AMS feeds; save the output (`> "$PPP_RUN_DIR/status.json"`) for `pack --ams-status`. If `printer.profile` is `null` (printer reached by IP without announcing its model, common on the A1), add `--printer h2d` / `--printer a1` or export `PANDA_PRINTER=h2d` / `PANDA_PRINTER=a1`.
 
 ## 3. `concept` — Filament-honest design visualization
 
