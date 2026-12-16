@@ -264,7 +264,25 @@ HARDWARE_CATALOG: Dict[str, Dict[str, Any]] = {
         "tags": ["windup", "walking", "clockwork", "robot", "dog", "toy", "waddle"],
         "cad_spec": {
             "measure_before_print": True,
-            "note": "Housing size and side-key offset vary by supplier; measure body L x W x H and key center with calipers before printing shell.",
+            "collar_od_mm": 30.0,
+            "collar_height_mm": 8.8,
+            "dome_od_mm": [27.5, 21.0],
+            "height_mm": 36.5,
+            "key_z_mm": 10.5,
+            "key_knob_dia_mm": 9.5,
+            "key_side_when_facing_forward": "character_right_viewers_left",
+            "key_axis_when_face_neg_y": "-X",
+            "max_shell_weight_g": 20.0,
+            "max_shell_height_mm": 52.0,
+            "recommended_wall_loops": 2,
+            "recommended_infill": "lightning_5pct",
+            "recommended_profile": "simple-block",
+            "note": (
+                "Verified jarbins reference dimensions above; non-jarbins brands vary so measure with calipers before printing. "
+                "Forward walking puts the side key on the character's right / viewer's left (-X when facing -Y). "
+                "Keep shell <=20g and <=52mm tall with 2 wall loops, 5% lightning infill, internal friction ribs, "
+                "and a flat stepped-ring top dome contact stop."
+            ),
         },
         "ideas": [
             "Waddling wind-up pet or animal shells",
@@ -646,16 +664,17 @@ def cmd_remove(args: argparse.Namespace) -> Dict[str, Any]:
     }
 
 
-def cmd_cad_spec(args: argparse.Namespace) -> Dict[str, Any]:
-    query = args.id.strip()
-    if not query:
+def resolve_hardware_spec(query: str, inventory_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Resolve a hardware part spec inventory-first (honoring $PPP_HOME overrides) with catalog fallback."""
+    q = query.strip()
+    if not q:
         raise HardwareError("--id must be non-empty.")
 
-    inv_path = Path(args.file) if args.file else default_inventory_path()
+    inv_path = Path(inventory_path) if inventory_path else default_inventory_path()
     data, _ = load_inventory(inv_path)
-    cat_id = resolve_catalog_id(query)
+    cat_id = resolve_catalog_id(q)
 
-    matched_raw = _find_part(data["parts"], query)
+    matched_raw = _find_part(data["parts"], q)
     if matched_raw is not None:
         enriched = _enrich_part(matched_raw)
         return {
@@ -687,8 +706,12 @@ def cmd_cad_spec(args: argparse.Namespace) -> Dict[str, Any]:
         }
 
     raise HardwareError(
-        f"Unknown hardware part {query!r}. Known catalog IDs: {', '.join(sorted(HARDWARE_CATALOG))}."
+        f"Unknown hardware part {q!r}. Known catalog IDs: {', '.join(sorted(HARDWARE_CATALOG))}."
     )
+
+
+def cmd_cad_spec(args: argparse.Namespace) -> Dict[str, Any]:
+    return resolve_hardware_spec(args.id, inventory_path=Path(args.file) if args.file else None)
 
 
 def cmd_suggest(args: argparse.Namespace) -> Dict[str, Any]:

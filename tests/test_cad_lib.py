@@ -158,3 +158,163 @@ def test_grille_text_color_region_and_multicolor_export(tmp_path: Path) -> None:
     assert res["verdict"] == "PROCEED"
     assert res["mode"] == "functional"
     assert len(res["pause_layers"]) == 1
+
+
+def test_radial_magnet_pocket_beveled_profile_and_boss() -> None:
+    # Beveled collar (R=23.6 at lower edge Z=-3.1, R=24.6 at top rim Z=+3.1) with inner cavity R=17.45
+    cutter, boss, meta = cad_lib.radial_magnet_pocket(
+        "6x3",
+        outer_radius_mm=(23.6, 24.6),
+        inner_radius_mm=17.45,
+        extra_depth_mm=0.20,
+    )
+    assert boss is None
+    assert meta["r_outer_min_chord_mm"] == pytest.approx(23.6, abs=0.05)
+    assert meta["r_bottom_mm"] == pytest.approx(20.4, abs=0.05)
+    assert meta["sagitta_mm"] == pytest.approx(0.20, abs=0.01)
+    assert meta["remaining_inner_wall_mm"] >= 1.2
+
+    collar = m3d.Manifold.cylinder(10.0, 23.6, 24.6, 48).translate((0.0, 0.0, -5.0))
+    cut_collar = collar - cutter
+    assert len(cut_collar.decompose()) == 1
+    assert cut_collar.volume() < collar.volume()
+
+    # Tight inner cavity breaches flush depth and MUST raise ValueError
+    with pytest.raises(ValueError, match="add_flat_boss=True"):
+        cad_lib.radial_magnet_pocket("6x3", outer_radius_mm=(23.6, 24.6), inner_radius_mm=20.0)
+
+    # Raised tangential boss recovers full depth cleanly when unioned BEFORE subtracting cutter
+    b_cutter, b_solid, b_meta = cad_lib.radial_magnet_pocket(
+        "6x3",
+        outer_radius_mm=(23.6, 24.6),
+        inner_radius_mm=20.0,
+        add_flat_boss=True,
+        azimuth_deg=38.0,
+    )
+    assert b_solid is not None
+    assert b_meta["boss_seat_radius_mm"] >= 24.6
+    assert b_meta["remaining_inner_wall_mm"] >= 1.2
+    bossed = (collar + b_solid) - b_cutter
+    assert len(bossed.decompose()) == 1
+    assert bossed.volume() > 0
+
+    # Thin shell (outer=25, inner=24, 1.0mm wall < 1.2mm min_inner_wall): boss MUST stay attached to shell (single solid!)
+    thin_shell = (
+        m3d.Manifold.cylinder(12.0, 25.0, 25.0, 48).translate((0.0, 0.0, -6.0))
+        - m3d.Manifold.cylinder(14.0, 24.0, 24.0, 48).translate((0.0, 0.0, -7.0))
+    )
+    tb_cut, tb_boss, tb_meta = cad_lib.radial_magnet_pocket(
+        "6x3", outer_radius_mm=25.0, inner_radius_mm=24.0, add_flat_boss=True
+    )
+    assert tb_boss is not None
+    assert tb_meta["remaining_inner_wall_mm"] >= 1.2
+    thin_attached = (thin_shell + tb_boss) - tb_cut
+    assert len(thin_attached.decompose()) == 1
+
+    # Impossibly thin wall (0.5mm) cannot anchor safely without detaching or breaching -> ValueError
+    with pytest.raises(ValueError, match="attach a raised boss"):
+        cad_lib.radial_magnet_pocket("6x3", outer_radius_mm=25.0, inner_radius_mm=24.5, add_flat_boss=True)
+
+    # Piecewise-linear knot profile catches an interior cavity ridge analytically, and unrestricted callables are rejected
+    with pytest.raises(ValueError, match="add_flat_boss=True"):
+        cad_lib.radial_magnet_pocket(
+            "6x3",
+            outer_radius_mm=25.0,
+            inner_radius_mm=[(-3.1, 17.0), (0.0, 21.5), (3.1, 17.0)],
+        )
+    with pytest.raises(ValueError, match="Callable radius profiles"):
+        cad_lib.radial_magnet_pocket("6x3", outer_radius_mm=lambda z: 25.0)
+
+
+def test_flat_inlay_pocket_on_tapered_cylinder_and_bezel() -> None:
+    # Reproduces King Crunch v3 tapered stalk (R=20.8 -> 19.5) with inner cavity R=12.93: flush recess breaches cavity!
+    with pytest.raises(ValueError, match="with_bezel=True"):
+        cad_lib.flat_inlay_pocket_on_cylinder(
+            width_mm=24.8,
+            height_mm=17.8,
+            tile_thickness_mm=2.6,
+            outer_radius_mm=(20.8, 19.5),
+            inner_radius_mm=12.93,
+        )
+
+    # Narrower tile fits flush without bezel on solid stalk
+    narrow_cut, narrow_bez, narrow_meta = cad_lib.flat_inlay_pocket_on_cylinder(
+        width_mm=14.0,
+        height_mm=12.0,
+        tile_thickness_mm=2.0,
+        outer_radius_mm=(20.8, 19.5),
+        inner_radius_mm=12.93,
+    )
+    assert narrow_bez is None
+    assert narrow_meta["y_back_mm"] <= narrow_meta["y_chord_min_mm"] - 2.2 + 1e-6
+    assert narrow_meta["remaining_inner_wall_mm"] >= 1.2
+
+    # Wide tile with bezel unions cleanly before subtraction and keeps >= 1.2mm wall to inner cavity
+    bez_cut, bez_solid, bez_meta = cad_lib.flat_inlay_pocket_on_cylinder(
+        width_mm=24.8,
+        height_mm=17.8,
+        tile_thickness_mm=2.6,
+        outer_radius_mm=(20.8, 19.5),
+        inner_radius_mm=12.93,
+        with_bezel=True,
+    )
+    assert bez_solid is not None
+    assert bez_meta["remaining_inner_wall_mm"] >= 1.2
+    stalk = (
+        m3d.Manifold.cylinder(26.0, 20.8, 19.5, 48).translate((0.0, 0.0, -13.0))
+        - m3d.Manifold.cylinder(28.0, 12.93, 12.93, 48).translate((0.0, 0.0, -14.0))
+    )
+    res = (stalk + bez_solid) - bez_cut
+    assert len(res.decompose()) == 1
+    assert res.volume() > 0
+
+
+@pytest.mark.parametrize(
+    ("face_dir", "expected_key", "key_probe_xyz", "opposite_probe_xyz"),
+    [
+        ("-Y", "-X", (-17.0, 0.0, 10.5), (17.0, 0.0, 10.5)),
+        ("+Y", "+X", (17.0, 0.0, 10.5), (-17.0, 0.0, 10.5)),
+        ("+X", "-Y", (0.0, -17.0, 10.5), (0.0, 17.0, 10.5)),
+        ("-X", "+Y", (0.0, 17.0, 10.5), (0.0, -17.0, 10.5)),
+    ],
+)
+def test_windup_walker_cavity_all_four_directions_ribs_and_roof(
+    face_dir: str,
+    expected_key: str,
+    key_probe_xyz: tuple[float, float, float],
+    opposite_probe_xyz: tuple[float, float, float],
+) -> None:
+    import math
+
+    cav, meta = cad_lib.windup_walker_cavity(
+        face_dir=face_dir,
+        radial_clearance_mm=0.25,
+        rib_count=6,
+        rib_interference_mm=0.15,
+        roof_mode="stepped_ring",
+    )
+    assert meta["key_axis"] == expected_key
+    assert meta["top_contact_z_mm"] == pytest.approx(36.75, abs=1e-6)
+    assert meta["rib_projection_mm"] == pytest.approx(0.40, abs=1e-6)
+    assert meta["requires_bridge_coupon_check"] is False
+
+    shell = m3d.Manifold.cylinder(48.0, 20.0, 18.0, 48) - cav
+    assert len(shell.decompose()) == 1
+
+    # Keyway opens cleanly through expected forward-walking side and stays solid on opposite side
+    probe_open = m3d.Manifold.cube((2.0, 2.0, 2.0), center=True).translate(key_probe_xyz)
+    probe_solid = m3d.Manifold.cube((2.0, 2.0, 2.0), center=True).translate(opposite_probe_xyz)
+    assert (shell ^ probe_open).volume() == 0.0
+    assert (shell ^ probe_solid).volume() > 7.5
+
+    # Cross-section at Z=25mm verifies true 0.15mm radial rib interference (0.40mm inward from cleared wall)
+    sl = shell.slice(25.0)
+    inner_rs = [
+        math.hypot(x, y)
+        for poly in sl.to_polygons()
+        if max(math.hypot(x, y) for x, y in poly) < 15.0
+        for x, y in poly
+    ]
+    assert inner_rs
+    assert min(inner_rs) == pytest.approx(11.767, abs=0.05)
+    assert max(inner_rs) == pytest.approx(12.167, abs=0.05)

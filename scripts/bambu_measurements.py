@@ -129,6 +129,7 @@ HARDWARE_SPECS: Dict[str, Dict[str, Any]] = {
         "press_dia_mm": 6.2,
         "embed_cover_mm": 0.6,
         "min_wall_mm": 1.2,
+        "curved_surface_rule": "Measure depth from minimum outer chord across full vertical footprint (r_outer - sagitta), or use a raised flat seating boss.",
     },
     "magnet_8x3": {
         "shape": "round",
@@ -137,6 +138,7 @@ HARDWARE_SPECS: Dict[str, Dict[str, Any]] = {
         "press_dia_mm": 8.2,
         "embed_cover_mm": 0.6,
         "min_wall_mm": 1.2,
+        "curved_surface_rule": "Measure depth from minimum outer chord across full vertical footprint (r_outer - sagitta), or use a raised flat seating boss.",
     },
     "magnet_10x2": {
         "shape": "round",
@@ -145,6 +147,7 @@ HARDWARE_SPECS: Dict[str, Dict[str, Any]] = {
         "press_dia_mm": 10.2,
         "embed_cover_mm": 0.6,
         "min_wall_mm": 1.2,
+        "curved_surface_rule": "Measure depth from minimum outer chord across full vertical footprint (r_outer - sagitta), or use a raised flat seating boss.",
     },
     "magnet_10x5x2": {
         "shape": "bar",
@@ -169,6 +172,20 @@ HARDWARE_SPECS: Dict[str, Dict[str, Any]] = {
         "depth_mm": 5.5,
         "slot_length_mm": 10.0,
         "min_surrounding_wall_mm": 3.5,
+    },
+    "windup_walking_small": {
+        "collar_od_mm": 30.0,
+        "collar_height_mm": 8.8,
+        "dome_lower_od_mm": 27.5,
+        "dome_upper_od_mm": 21.0,
+        "height_mm": 36.5,
+        "key_z_mm": 10.5,
+        "key_knob_dia_mm": 9.5,
+        "key_axis_when_face_neg_y": "-X",
+        "max_shell_weight_g": 20.0,
+        "max_shell_height_mm": 52.0,
+        "recommended_profile": "simple-block",
+        "notes": "Verified jarbins small white clockwork walker; key on character right (-X when face is -Y); shell <=20g and <=52mm tall.",
     },
 }
 

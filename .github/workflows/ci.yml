@@ -35,3 +35,15 @@ jobs:
           python3 -m pip install --upgrade pytest pillow
       - name: Run stop-motion and media encoder tests
         run: python3 -m pytest -v tests/test_bambu_tools.py -k "guide or stopmotion"
+
+  test-cad:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install optional CAD dependencies and pytest
+        run: python3 -m pip install --upgrade pytest -r requirements-cad.txt
+      - name: Run cad_lib parametric geometry tests (no silent skip)
+        run: python3 -m pytest -v tests/test_cad_lib.py

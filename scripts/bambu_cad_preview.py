@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import ast
 import datetime
+import fnmatch
 import hashlib
 import json
 import math
@@ -24,6 +25,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
+import bambu_hardware  # noqa: E402
 import bambu_printers  # noqa: E402
 
 
@@ -58,6 +60,11 @@ RULE_LABELS: Dict[str, str] = {
     "pin": "skinny pin",
     "character_scale": "too small",
     "bed_clip": "below bed",
+    "hardware_height": "too tall for hardware",
+    "profile_conflict": "conflicting rules",
+    "collision": "parts overlap",
+    "clearance": "too close",
+    "occlusion": "blocks view",
 }
 
 PAINT_CODE_TO_SLOT = {code: slot for slot, code in bambu_printers.SLOT_TO_PAINT_CODE.items()}
@@ -1321,8 +1328,12 @@ def _parse_model_objects(
     return obj_els, meshes
 
 
-def _load_3mf_scene(path: Path) -> Dict[str, Any]:
-    """Load objects recursively across nested 3MF components, flagging any unresolved references."""
+def _load_3mf_scene(path: Path, apply_build_transform: bool = True) -> Dict[str, Any]:
+    """Load objects recursively across nested 3MF components, flagging any unresolved references.
+
+    When apply_build_transform=False, component-local geometry (including nested component transforms) is preserved
+    while build-plate <item transform=...> offsets are stripped so assemble-check can apply explicit assembly poses.
+    """
     palette: Dict[int, Tuple[int, int, int]] = dict(DEFAULT_SLOT_RGB)
     object_extruders: Dict[str, int] = {}
     part_extruders: Dict[Tuple[str, str], int] = {}
@@ -1461,13 +1472,16 @@ def _load_3mf_scene(path: Path) -> Dict[str, Any]:
                         )
             return collected
 
-        for oid, item_tf in build_items:
+        identity_tf = _parse_transform(None)
+        for build_idx, (oid, item_tf) in enumerate(build_items):
             obj_default_ext = object_extruders.get(oid, 1)
-            parts = resolve_parts(oid, "3D/3dmodel.model", oid, item_tf, obj_default_ext, frozenset())
+            root_tf = item_tf if apply_build_transform else identity_tf
+            parts = resolve_parts(oid, "3D/3dmodel.model", oid, root_tf, obj_default_ext, frozenset())
             if parts:
                 scene_objects.append(
                     {
                         "id": oid,
+                        "build_index": build_idx,
                         "name": object_names.get(oid, f"object_{oid}"),
                         "parts": parts,
                     }
@@ -1484,10 +1498,10 @@ def _load_3mf_scene(path: Path) -> Dict[str, Any]:
     }
 
 
-def _load_scene(path: Path) -> Dict[str, Any]:
+def _load_scene(path: Path, apply_build_transform: bool = True) -> Dict[str, Any]:
     suffix = path.suffix.lower()
     if suffix == ".3mf":
-        return _load_3mf_scene(path)
+        return _load_3mf_scene(path, apply_build_transform=apply_build_transform)
     if suffix == ".stl":
         verts, faces = _parse_stl(path)
         return {
@@ -1791,6 +1805,16 @@ def _view_preset_list(views_mode: str) -> Tuple[List[Tuple[str, float, float]], 
             ],
             2,
         )
+    if views_mode == "assembly":
+        return (
+            [
+                ("FRONT ORTHO", 0.0, 0.0),
+                ("3/4 LEFT", -38.0, -16.0),
+                ("3/4 RIGHT", 38.0, -16.0),
+                ("SIDE", 90.0, 0.0),
+            ],
+            2,
+        )
     if views_mode == "full":
         return (
             [
@@ -2069,6 +2093,40 @@ def _parse_bed_arg(bed_str: Optional[str]) -> Optional[Tuple[float, float, float
     return (parts[0], parts[1], parts[2])
 
 
+def _resolve_hardware_height_cap(
+    hardware_ids: Optional[Sequence[str]],
+) -> Tuple[Optional[float], List[Dict[str, Any]]]:
+    """Resolve strictest max_shell_height_mm across one or more hardware IDs (inventory-first)."""
+    if not hardware_ids:
+        return None, []
+    resolved: List[Dict[str, Any]] = []
+    caps: List[float] = []
+    for hid in hardware_ids:
+        raw = str(hid or "").strip()
+        if not raw:
+            raise ValueError("--hardware value must be non-empty.")
+        spec_entry = bambu_hardware.resolve_hardware_spec(raw)
+        cad_spec = spec_entry.get("cad_spec") or {}
+        max_h = cad_spec.get("max_shell_height_mm")
+        if max_h is not None:
+            max_h_f = float(max_h)
+            if not math.isfinite(max_h_f) or max_h_f <= 0.0:
+                raise ValueError(f"Hardware {raw!r} has invalid max_shell_height_mm={max_h!r}")
+            caps.append(max_h_f)
+        resolved.append(
+            {
+                "id": spec_entry["id"],
+                "source": spec_entry["source"],
+                "max_shell_height_mm": float(max_h) if max_h is not None else None,
+                "max_shell_weight_g": float(cad_spec["max_shell_weight_g"])
+                if cad_spec.get("max_shell_weight_g") is not None
+                else None,
+                "recommended_profile": cad_spec.get("recommended_profile"),
+            }
+        )
+    return (min(caps) if caps else None), resolved
+
+
 def inspect_cad(
     input_path: Path,
     profile: str = "standard",
@@ -2088,6 +2146,7 @@ def inspect_cad(
     views: str = "turnaround",
     cut: Optional[str] = None,
     printer: Optional[str] = None,
+    hardware: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     if not input_path.is_file():
         raise FileNotFoundError(f"Input CAD/3MF file not found: {input_path}")
@@ -2102,6 +2161,8 @@ def inspect_cad(
     if bed_mm is None:
         bed_mm, shared_mm = printer_build_volumes(printer_profile)
 
+    hw_max_height_mm, hw_specs = _resolve_hardware_height_cap(hardware)
+
     resolved_min_wall = float(min_wall_mm) if min_wall_mm is not None else round(2.5 * float(nozzle_mm), 3)
     parsed_cut = _parse_cut_spec(cut)
     accepted_map: Dict[str, int] = dict(accepted or {})
@@ -2110,6 +2171,28 @@ def inspect_cad(
     blockers: List[str] = list(scene.get("unresolved_refs") or [])
     warnings: List[str] = []
     raw_findings: List[Finding] = []
+
+    if (
+        profile == "detailed-character"
+        and hw_max_height_mm is not None
+        and hw_max_height_mm < min_character_height_mm
+    ):
+        raw_findings.append(
+            Finding(
+                rule="profile_conflict",
+                severity="fail",
+                message=(
+                    f"Conflicting height rules: --profile detailed-character requires >= {min_character_height_mm:.1f}mm, "
+                    f"but hardware cap requires <= {hw_max_height_mm:.1f}mm ({', '.join(h['id'] for h in hw_specs)}). "
+                    "Use --profile simple-block (chunky low-detail shell with flat bed-printed face inlay) for small wind-up shells."
+                ),
+                plain=(
+                    f"detailed-character needs >= {min_character_height_mm:.0f}mm, which conflicts with the "
+                    f"<= {hw_max_height_mm:.0f}mm hardware height limit; switch to --profile simple-block"
+                ),
+                value=hw_max_height_mm,
+            )
+        )
 
     if not scene["objects"]:
         blockers.append(f"No inspectable 3D mesh objects found in {input_path.name}")
@@ -2225,6 +2308,22 @@ def inspect_cad(
                 )
             )
 
+        if hw_max_height_mm is not None and size[2] > hw_max_height_mm + 1e-6:
+            raw_findings.append(
+                Finding(
+                    rule="hardware_height",
+                    severity="fail",
+                    message=(
+                        f"Object {obj_name} height {size[2]}mm exceeds hardware max_shell_height_mm "
+                        f"{hw_max_height_mm:.1f}mm ({', '.join(h['id'] for h in hw_specs)}). "
+                        "Lower shell height and center of gravity so the mechanism does not stall or tip."
+                    ),
+                    plain=f"part is {size[2]:.1f}mm tall, over the {hw_max_height_mm:.0f}mm limit for this mechanism",
+                    value=size[2],
+                    object_name=obj_name,
+                )
+            )
+
         # Expanded pure-stdlib FDM physics checks
         normals, areas, centroids, _ = _face_geom(merged_verts, merged_faces)
         multi_part = len(obj["parts"]) > 1
@@ -2316,6 +2415,8 @@ def inspect_cad(
         "all_nozzle_reach_mm": list(shared_mm) if shared_mm else None,
         "views": views,
         "cut": parsed_cut[2] if parsed_cut else None,
+        "hardware_specs": hw_specs,
+        "hardware_max_height_mm": hw_max_height_mm,
         "verdict": verdict,
         "blockers": blockers,
         "warnings": warnings,
@@ -2344,6 +2445,980 @@ def inspect_cad(
     return receipt
 
 
+# ---------------------------------------------------------------------------
+# Pure-stdlib assembled-state collision, clearance, and occlusion verification
+# ---------------------------------------------------------------------------
+
+def _vsub(a: Tuple[float, float, float], b: Tuple[float, float, float]) -> Tuple[float, float, float]:
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _vdot(a: Tuple[float, float, float], b: Tuple[float, float, float]) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _vcross(a: Tuple[float, float, float], b: Tuple[float, float, float]) -> Tuple[float, float, float]:
+    return (
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    )
+
+
+def _mesh_bbox(verts: Sequence[Tuple[float, float, float]]) -> Tuple[Tuple[float, float, float], Tuple[float, float, float]]:
+    if not verts:
+        return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+    xs = [v[0] for v in verts]
+    ys = [v[1] for v in verts]
+    zs = [v[2] for v in verts]
+    return (min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs))
+
+
+def _transform_verts_pose(
+    verts: Sequence[Tuple[float, float, float]],
+    translate: Sequence[float],
+    rotate_deg: Sequence[float],
+    pivot: Tuple[float, float, float],
+) -> List[Tuple[float, float, float]]:
+    """Apply extrinsic XYZ Euler rotation (Rx -> Ry -> Rz) around pivot, then translate."""
+    rx, ry, rz = (math.radians(float(rotate_deg[0])), math.radians(float(rotate_deg[1])), math.radians(float(rotate_deg[2])))
+    cx, sx = math.cos(rx), math.sin(rx)
+    cy, sy = math.cos(ry), math.sin(ry)
+    cz, sz = math.cos(rz), math.sin(rz)
+    px, py, pz = pivot
+    tx, ty, tz = float(translate[0]), float(translate[1]), float(translate[2])
+
+    # R = Rz * Ry * Rx
+    r00 = cz * cy
+    r01 = cz * sy * sx - sz * cx
+    r02 = cz * sy * cx + sz * sx
+    r10 = sz * cy
+    r11 = sz * sy * sx + cz * cx
+    r12 = sz * sy * cx - cz * sx
+    r20 = -sy
+    r21 = cy * sx
+    r22 = cy * cx
+
+    out: List[Tuple[float, float, float]] = []
+    for x, y, z in verts:
+        dx, dy, dz = x - px, y - py, z - pz
+        nx = r00 * dx + r01 * dy + r02 * dz + px + tx
+        ny = r10 * dx + r11 * dy + r12 * dz + py + ty
+        nz = r20 * dx + r21 * dy + r22 * dz + pz + tz
+        out.append((nx, ny, nz))
+    return out
+
+
+def _segment_intersects_triangle(
+    p0: Tuple[float, float, float],
+    p1: Tuple[float, float, float],
+    v0: Tuple[float, float, float],
+    v1: Tuple[float, float, float],
+    v2: Tuple[float, float, float],
+) -> bool:
+    """Bounded Moller-Trumbore segment [p0, p1] vs triangle (v0, v1, v2)."""
+    eps = 1e-7
+    d = _vsub(p1, p0)
+    e1 = _vsub(v1, v0)
+    e2 = _vsub(v2, v0)
+    h = _vcross(d, e2)
+    a = _vdot(e1, h)
+    if abs(a) < 1e-10:
+        return False
+    f = 1.0 / a
+    s = _vsub(p0, v0)
+    u = f * _vdot(s, h)
+    if u < -eps or u > 1.0 + eps:
+        return False
+    q = _vcross(s, e1)
+    v = f * _vdot(d, q)
+    if v < -eps or (u + v) > 1.0 + eps:
+        return False
+    t = f * _vdot(e2, q)
+    return (-eps <= t <= 1.0 + eps)
+
+
+def _orient2d(a: Tuple[float, float], b: Tuple[float, float], c: Tuple[float, float]) -> float:
+    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+
+def _on_seg2d(a: Tuple[float, float], b: Tuple[float, float], p: Tuple[float, float], eps: float = 1e-7) -> bool:
+    return (
+        min(a[0], b[0]) - eps <= p[0] <= max(a[0], b[0]) + eps
+        and min(a[1], b[1]) - eps <= p[1] <= max(a[1], b[1]) + eps
+    )
+
+
+def _seg2d_intersect(
+    a1: Tuple[float, float],
+    a2: Tuple[float, float],
+    b1: Tuple[float, float],
+    b2: Tuple[float, float],
+) -> bool:
+    eps = 1e-7
+    o1 = _orient2d(a1, a2, b1)
+    o2 = _orient2d(a1, a2, b2)
+    o3 = _orient2d(b1, b2, a1)
+    o4 = _orient2d(b1, b2, a2)
+    if ((o1 > eps and o2 < -eps) or (o1 < -eps and o2 > eps)) and (
+        (o3 > eps and o4 < -eps) or (o3 < -eps and o4 > eps)
+    ):
+        return True
+    if abs(o1) <= eps and _on_seg2d(a1, a2, b1, eps):
+        return True
+    if abs(o2) <= eps and _on_seg2d(a1, a2, b2, eps):
+        return True
+    if abs(o3) <= eps and _on_seg2d(b1, b2, a1, eps):
+        return True
+    if abs(o4) <= eps and _on_seg2d(b1, b2, a2, eps):
+        return True
+    return False
+
+
+def _pt_in_tri2d(
+    p: Tuple[float, float],
+    a: Tuple[float, float],
+    b: Tuple[float, float],
+    c: Tuple[float, float],
+) -> bool:
+    eps = 1e-7
+    d1 = _orient2d(a, b, p)
+    d2 = _orient2d(b, c, p)
+    d3 = _orient2d(c, a, p)
+    has_neg = (d1 < -eps) or (d2 < -eps) or (d3 < -eps)
+    has_pos = (d1 > eps) or (d2 > eps) or (d3 > eps)
+    return not (has_neg and has_pos)
+
+
+def _coplanar_triangles_overlap(
+    a0: Tuple[float, float, float],
+    a1: Tuple[float, float, float],
+    a2: Tuple[float, float, float],
+    b0: Tuple[float, float, float],
+    b1: Tuple[float, float, float],
+    b2: Tuple[float, float, float],
+    nb: Tuple[float, float, float],
+) -> bool:
+    nlen = math.sqrt(_vdot(nb, nb))
+    if nlen < 1e-12:
+        return False
+    tol = 1e-5 * nlen
+    if (
+        abs(_vdot(_vsub(a0, b0), nb)) > tol
+        or abs(_vdot(_vsub(a1, b0), nb)) > tol
+        or abs(_vdot(_vsub(a2, b0), nb)) > tol
+    ):
+        return False
+    ax, ay, az = abs(nb[0]), abs(nb[1]), abs(nb[2])
+    if ax >= ay and ax >= az:
+        i0, i1 = 1, 2
+    elif ay >= ax and ay >= az:
+        i0, i1 = 0, 2
+    else:
+        i0, i1 = 0, 1
+    pa = ((a0[i0], a0[i1]), (a1[i0], a1[i1]), (a2[i0], a2[i1]))
+    pb = ((b0[i0], b0[i1]), (b1[i0], b1[i1]), (b2[i0], b2[i1]))
+    for i in range(3):
+        ea0, ea1 = pa[i], pa[(i + 1) % 3]
+        for j in range(3):
+            if _seg2d_intersect(ea0, ea1, pb[j], pb[(j + 1) % 3]):
+                return True
+    return _pt_in_tri2d(pa[0], pb[0], pb[1], pb[2]) or _pt_in_tri2d(pb[0], pa[0], pa[1], pa[2])
+
+
+def _triangles_intersect(
+    a0: Tuple[float, float, float],
+    a1: Tuple[float, float, float],
+    a2: Tuple[float, float, float],
+    b0: Tuple[float, float, float],
+    b1: Tuple[float, float, float],
+    b2: Tuple[float, float, float],
+) -> bool:
+    # Fast AABB reject
+    if (
+        max(a0[0], a1[0], a2[0]) < min(b0[0], b1[0], b2[0]) - 1e-7
+        or min(a0[0], a1[0], a2[0]) > max(b0[0], b1[0], b2[0]) + 1e-7
+        or max(a0[1], a1[1], a2[1]) < min(b0[1], b1[1], b2[1]) - 1e-7
+        or min(a0[1], a1[1], a2[1]) > max(b0[1], b1[1], b2[1]) + 1e-7
+        or max(a0[2], a1[2], a2[2]) < min(b0[2], b1[2], b2[2]) - 1e-7
+        or min(a0[2], a1[2], a2[2]) > max(b0[2], b1[2], b2[2]) + 1e-7
+    ):
+        return False
+
+    for p0, p1 in ((a0, a1), (a1, a2), (a2, a0)):
+        if _segment_intersects_triangle(p0, p1, b0, b1, b2):
+            return True
+    for p0, p1 in ((b0, b1), (b1, b2), (b2, b0)):
+        if _segment_intersects_triangle(p0, p1, a0, a1, a2):
+            return True
+    nb = _vcross(_vsub(b1, b0), _vsub(b2, b0))
+    return _coplanar_triangles_overlap(a0, a1, a2, b0, b1, b2, nb)
+
+
+def _point_tri_dist2(
+    p: Tuple[float, float, float],
+    a: Tuple[float, float, float],
+    b: Tuple[float, float, float],
+    c: Tuple[float, float, float],
+) -> float:
+    """Exact squared distance from point p to triangle (a, b, c) (Ericson RTCD)."""
+    ab = _vsub(b, a)
+    ac = _vsub(c, a)
+    ap = _vsub(p, a)
+    d1 = _vdot(ab, ap)
+    d2 = _vdot(ac, ap)
+    if d1 <= 0.0 and d2 <= 0.0:
+        return _vdot(ap, ap)
+    bp = _vsub(p, b)
+    d3 = _vdot(ab, bp)
+    d4 = _vdot(ac, bp)
+    if d3 >= 0.0 and d4 <= d3:
+        return _vdot(bp, bp)
+    vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0:
+        v = d1 / (d1 - d3) if abs(d1 - d3) > 1e-12 else 0.0
+        q = (a[0] + v * ab[0], a[1] + v * ab[1], a[2] + v * ab[2])
+        dq = _vsub(p, q)
+        return _vdot(dq, dq)
+    cp = _vsub(p, c)
+    d5 = _vdot(ab, cp)
+    d6 = _vdot(ac, cp)
+    if d6 >= 0.0 and d5 <= d6:
+        return _vdot(cp, cp)
+    vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0:
+        w = d2 / (d2 - d6) if abs(d2 - d6) > 1e-12 else 0.0
+        q = (a[0] + w * ac[0], a[1] + w * ac[1], a[2] + w * ac[2])
+        dq = _vsub(p, q)
+        return _vdot(dq, dq)
+    va = d3 * d6 - d5 * d4
+    if va <= 0.0 and (d4 - d3) >= 0.0 and (d5 - d6) >= 0.0:
+        denom = (d4 - d3) + (d5 - d6)
+        w = (d4 - d3) / denom if abs(denom) > 1e-12 else 0.0
+        bc = _vsub(c, b)
+        q = (b[0] + w * bc[0], b[1] + w * bc[1], b[2] + w * bc[2])
+        dq = _vsub(p, q)
+        return _vdot(dq, dq)
+    denom = va + vb + vc
+    if abs(denom) <= 1e-12:
+        return _vdot(ap, ap)
+    v = vb / denom
+    w = vc / denom
+    q = (a[0] + ab[0] * v + ac[0] * w, a[1] + ab[1] * v + ac[1] * w, a[2] + ab[2] * v + ac[2] * w)
+    dq = _vsub(p, q)
+    return _vdot(dq, dq)
+
+
+def _seg_seg_dist2(
+    p1: Tuple[float, float, float],
+    q1: Tuple[float, float, float],
+    p2: Tuple[float, float, float],
+    q2: Tuple[float, float, float],
+) -> float:
+    """Exact squared distance between 3D segments [p1, q1] and [p2, q2] (Ericson RTCD)."""
+    d1 = _vsub(q1, p1)
+    d2 = _vsub(q2, p2)
+    r = _vsub(p1, p2)
+    a = _vdot(d1, d1)
+    e = _vdot(d2, d2)
+    f = _vdot(d2, r)
+    eps = 1e-12
+    if a <= eps and e <= eps:
+        return _vdot(r, r)
+    if a <= eps:
+        s = 0.0
+        t = max(0.0, min(1.0, f / e))
+    else:
+        c = _vdot(d1, r)
+        if e <= eps:
+            t = 0.0
+            s = max(0.0, min(1.0, -c / a))
+        else:
+            b = _vdot(d1, d2)
+            denom = a * e - b * b
+            s = max(0.0, min(1.0, (b * f - c * e) / denom)) if denom > eps else 0.0
+            t = (b * s + f) / e
+            if t < 0.0:
+                t = 0.0
+                s = max(0.0, min(1.0, -c / a))
+            elif t > 1.0:
+                t = 1.0
+                s = max(0.0, min(1.0, (b - c) / a))
+    c1 = (p1[0] + d1[0] * s, p1[1] + d1[1] * s, p1[2] + d1[2] * s)
+    c2 = (p2[0] + d2[0] * t, p2[1] + d2[1] * t, p2[2] + d2[2] * t)
+    diff = _vsub(c1, c2)
+    return _vdot(diff, diff)
+
+
+def _triangle_triangle_dist(
+    a0: Tuple[float, float, float],
+    a1: Tuple[float, float, float],
+    a2: Tuple[float, float, float],
+    b0: Tuple[float, float, float],
+    b1: Tuple[float, float, float],
+    b2: Tuple[float, float, float],
+) -> float:
+    best = math.inf
+    edges_a = ((a0, a1), (a1, a2), (a2, a0))
+    edges_b = ((b0, b1), (b1, b2), (b2, b0))
+    for ea0, ea1 in edges_a:
+        for eb0, eb1 in edges_b:
+            d2 = _seg_seg_dist2(ea0, ea1, eb0, eb1)
+            if d2 < best:
+                best = d2
+    for pt in (a0, a1, a2):
+        d2 = _point_tri_dist2(pt, b0, b1, b2)
+        if d2 < best:
+            best = d2
+    for pt in (b0, b1, b2):
+        d2 = _point_tri_dist2(pt, a0, a1, a2)
+        if d2 < best:
+            best = d2
+    return math.sqrt(max(0.0, best))
+
+
+def _connected_component_sample_points(
+    verts: Sequence[Tuple[float, float, float]],
+    faces: Sequence[Tuple[int, int, int]],
+) -> List[Tuple[float, float, float]]:
+    """Return one representative vertex from each connected triangle component so buried sub-solids cannot escape containment checks."""
+    if not verts or not faces:
+        return []
+    adj: Dict[int, List[int]] = defaultdict(list)
+    used_verts: List[int] = []
+    seen_in_faces: set = set()
+    for a, b, c in faces:
+        adj[a].append(b)
+        adj[a].append(c)
+        adj[b].append(a)
+        adj[b].append(c)
+        adj[c].append(a)
+        adj[c].append(b)
+        for idx in (a, b, c):
+            if idx not in seen_in_faces:
+                seen_in_faces.add(idx)
+                used_verts.append(idx)
+
+    visited: set = set()
+    samples: List[Tuple[float, float, float]] = []
+    for start in used_verts:
+        if start in visited:
+            continue
+        samples.append(verts[start])
+        q = deque([start])
+        visited.add(start)
+        while q:
+            cur = q.popleft()
+            for nxt in adj.get(cur, ()):
+                if nxt not in visited:
+                    visited.add(nxt)
+                    q.append(nxt)
+    return samples
+
+
+def _point_in_mesh(
+    pt: Tuple[float, float, float],
+    verts: Sequence[Tuple[float, float, float]],
+    faces: Sequence[Tuple[int, int, int]],
+    bmin: Tuple[float, float, float],
+    bmax: Tuple[float, float, float],
+) -> bool:
+    if (
+        pt[0] < bmin[0] - 1e-6 or pt[0] > bmax[0] + 1e-6
+        or pt[1] < bmin[1] - 1e-6 or pt[1] > bmax[1] + 1e-6
+        or pt[2] < bmin[2] - 1e-6 or pt[2] > bmax[2] + 1e-6
+    ):
+        return False
+    # Irrational-slope ray avoids hitting shared edges/vertices on axis-aligned CAD meshes
+    dx, dy, dz = 0.9238795325, 0.3431227191, 0.1715613595
+    hits = 0
+    for a, b, c in faces:
+        t = _ray_hits_triangle(pt, (dx, dy, dz), verts[a], verts[b], verts[c])
+        if t is not None and t > 1e-6:
+            hits += 1
+    return (hits % 2) == 1
+
+
+def _check_pair_collision_and_clearance(
+    inst_a: Dict[str, Any],
+    inst_b: Dict[str, Any],
+    min_clearance_mm: float,
+    max_tri_pair_tests: int = 250000,
+) -> Tuple[str, Optional[float]]:
+    """Exact pure-stdlib triangle-triangle intersection, containment, and clearance check between two posed instances.
+
+    Returns (status, min_distance_mm) where status in {'clear', 'collision', 'clearance', 'inconclusive'}.
+    """
+    amin, amax = inst_a["bbox_min"], inst_a["bbox_max"]
+    bmin, bmax = inst_b["bbox_min"], inst_b["bbox_max"]
+    pad = max(float(min_clearance_mm), 1e-4)
+    ox0 = max(amin[0], bmin[0]) - pad
+    oy0 = max(amin[1], bmin[1]) - pad
+    oz0 = max(amin[2], bmin[2]) - pad
+    ox1 = min(amax[0], bmax[0]) + pad
+    oy1 = min(amax[1], bmax[1]) + pad
+    oz1 = min(amax[2], bmax[2]) + pad
+    if ox0 > ox1 or oy0 > oy1 or oz0 > oz1:
+        return "clear", None
+
+    va, fa = inst_a["verts"], inst_a["faces"]
+    vb, fb = inst_b["verts"], inst_b["faces"]
+
+    def filter_tris(
+        verts: Sequence[Tuple[float, float, float]],
+        faces: Sequence[Tuple[int, int, int]],
+    ) -> List[Tuple[int, Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float, float, float, float]]]:
+        out = []
+        for idx, (i0, i1, i2) in enumerate(faces):
+            p0, p1, p2 = verts[i0], verts[i1], verts[i2]
+            tx0 = min(p0[0], p1[0], p2[0])
+            tx1 = max(p0[0], p1[0], p2[0])
+            if tx1 < ox0 or tx0 > ox1:
+                continue
+            ty0 = min(p0[1], p1[1], p2[1])
+            ty1 = max(p0[1], p1[1], p2[1])
+            if ty1 < oy0 or ty0 > oy1:
+                continue
+            tz0 = min(p0[2], p1[2], p2[2])
+            tz1 = max(p0[2], p1[2], p2[2])
+            if tz1 < oz0 or tz0 > oz1:
+                continue
+            out.append((idx, p0, p1, p2, (tx0, ty0, tz0, tx1, ty1, tz1)))
+        return out
+
+    cand_a = filter_tris(va, fa)
+    cand_b = filter_tris(vb, fb)
+
+    if cand_a and cand_b:
+        span = max(ox1 - ox0, oy1 - oy0, oz1 - oz0, 1.0)
+        cell = max(min_clearance_mm * 2.0, span / 12.0, 2.0)
+        inv_cell = 1.0 / cell
+        grid: Dict[Tuple[int, int, int], List[int]] = defaultdict(list)
+        for bi, (_, _, _, _, (bx0, by0, bz0, bx1, by1, bz1)) in enumerate(cand_b):
+            gx0 = int(math.floor((bx0 - pad) * inv_cell))
+            gx1 = int(math.floor((bx1 + pad) * inv_cell))
+            gy0 = int(math.floor((by0 - pad) * inv_cell))
+            gy1 = int(math.floor((by1 + pad) * inv_cell))
+            gz0 = int(math.floor((bz0 - pad) * inv_cell))
+            gz1 = int(math.floor((bz1 + pad) * inv_cell))
+            for gx in range(gx0, gx1 + 1):
+                for gy in range(gy0, gy1 + 1):
+                    for gz in range(gz0, gz1 + 1):
+                        grid[(gx, gy, gz)].append(bi)
+
+        min_dist = math.inf
+        tests = 0
+        for ai, (_, a0, a1, a2, (ax0, ay0, az0, ax1, ay1, az1)) in enumerate(cand_a):
+            gx0 = int(math.floor(ax0 * inv_cell))
+            gx1 = int(math.floor(ax1 * inv_cell))
+            gy0 = int(math.floor(ay0 * inv_cell))
+            gy1 = int(math.floor(ay1 * inv_cell))
+            gz0 = int(math.floor(az0 * inv_cell))
+            gz1 = int(math.floor(az1 * inv_cell))
+            seen_b: set = set()
+            for gx in range(gx0, gx1 + 1):
+                for gy in range(gy0, gy1 + 1):
+                    for gz in range(gz0, gz1 + 1):
+                        bucket = grid.get((gx, gy, gz))
+                        if not bucket:
+                            continue
+                        for bi in bucket:
+                            if bi in seen_b:
+                                continue
+                            seen_b.add(bi)
+                            _, b0, b1, b2, (bx0, by0, bz0, bx1, by1, bz1) = cand_b[bi]
+                            if (
+                                ax1 + pad < bx0 or ax0 - pad > bx1
+                                or ay1 + pad < by0 or ay0 - pad > by1
+                                or az1 + pad < bz0 or az0 - pad > bz1
+                            ):
+                                continue
+                            tests += 1
+                            if tests > max_tri_pair_tests:
+                                return "inconclusive", None
+                            if _triangles_intersect(a0, a1, a2, b0, b1, b2):
+                                return "collision", 0.0
+                            if min_clearance_mm > 0.0:
+                                d = _triangle_triangle_dist(a0, a1, a2, b0, b1, b2)
+                                if d < min_dist:
+                                    min_dist = d
+    else:
+        min_dist = math.inf
+
+    # Containment check (wholly nested solid or buried sub-solid in a multipart mesh with zero surface crossing)
+    if (
+        amin[0] <= bmax[0] and amax[0] >= bmin[0]
+        and amin[1] <= bmax[1] and amax[1] >= bmin[1]
+        and amin[2] <= bmax[2] and amax[2] >= bmin[2]
+    ):
+        pts_b = inst_b.get("component_sample_pts") or (vb[:1] if vb else [])
+        for pt in pts_b:
+            if _point_in_mesh(pt, va, fa, amin, amax):
+                return "collision", 0.0
+        pts_a = inst_a.get("component_sample_pts") or (va[:1] if va else [])
+        for pt in pts_a:
+            if _point_in_mesh(pt, vb, fb, bmin, bmax):
+                return "collision", 0.0
+
+    if min_clearance_mm > 0.0 and min_dist < min_clearance_mm - 1e-6:
+        return "clearance", round(min_dist, 3)
+    return "clear", (round(min_dist, 3) if min_dist < math.inf else None)
+
+
+_FACING_PROJECTION = {
+    "-Y": lambda p: (p[0], p[2], -p[1]),   # eye at -Y looking +Y: nearer = smaller Y -> larger depth = -Y
+    "+Y": lambda p: (-p[0], p[2], p[1]),
+    "-X": lambda p: (-p[1], p[2], -p[0]),
+    "+X": lambda p: (p[1], p[2], p[0]),
+    "-Z": lambda p: (p[0], p[1], -p[2]),
+    "+Z": lambda p: (p[0], -p[1], p[2]),
+}
+
+
+def _check_occlusion_zone(
+    zone: Mapping[str, Any],
+    instances: Sequence[Dict[str, Any]],
+    resolution: int = 160,
+) -> List[Dict[str, Any]]:
+    """Depth-tested orthographic silhouette occlusion check for a protected zone."""
+    name = str(zone.get("name") or "protected_zone")
+    facing = str(zone.get("facing") or "-Y").strip().upper()
+    if facing not in _FACING_PROJECTION:
+        raise ValueError(f"no_occlude_zones[{name!r}] has invalid facing {facing!r}; choose from {sorted(_FACING_PROJECTION)}")
+    box = zone.get("box_mm")
+    if not isinstance(box, list) or len(box) != 2 or len(box[0]) != 3 or len(box[1]) != 3:
+        raise ValueError(f"no_occlude_zones[{name!r}] requires box_mm: [[x0,y0,z0],[x1,y1,z1]]")
+    x0, y0, z0 = (min(float(box[0][i]), float(box[1][i])) for i in range(3))
+    x1, y1, z1 = (max(float(box[0][i]), float(box[1][i])) for i in range(3))
+    patterns = zone.get("protect_from")
+    if not isinstance(patterns, list) or not patterns:
+        raise ValueError(f"no_occlude_zones[{name!r}] requires non-empty protect_from pattern list")
+
+    matched_instances: List[Dict[str, Any]] = []
+    seen_ids: set = set()
+    for pat in patterns:
+        pat_str = str(pat)
+        hits = [
+            inst for inst in instances
+            if fnmatch.fnmatch(inst["instance_id"], pat_str) or fnmatch.fnmatch(inst["object_name"], pat_str)
+        ]
+        if not hits:
+            raise ValueError(
+                f"no_occlude_zones[{name!r}] protect_from pattern {pat_str!r} matched zero posed instances."
+            )
+        for inst in hits:
+            if inst["instance_id"] not in seen_ids:
+                seen_ids.add(inst["instance_id"])
+                matched_instances.append(inst)
+
+    proj = _FACING_PROJECTION[facing]
+    box_corners = [
+        (cx, cy, cz)
+        for cx in (x0, x1)
+        for cy in (y0, y1)
+        for cz in (z0, z1)
+    ]
+    p_corners = [proj(c) for c in box_corners]
+    u_min = min(p[0] for p in p_corners)
+    u_max = max(p[0] for p in p_corners)
+    v_min = min(p[1] for p in p_corners)
+    v_max = max(p[1] for p in p_corners)
+    zone_front_depth = max(p[2] for p in p_corners)
+    u_span = max(u_max - u_min, 1e-4)
+    v_span = max(v_max - v_min, 1e-4)
+
+    # Map [u_min..u_max] x [v_min..v_max] onto [2..resolution-3]
+    margin = 2.0
+    usable = float(resolution - 4)
+    su = usable / u_span
+    sv = usable / v_span
+
+    def to_px(pt: Tuple[float, float, float]) -> Tuple[float, float, float]:
+        u, v, d = proj(pt)
+        return (margin + (u - u_min) * su, margin + (v_max - v) * sv, d)
+
+    # Zone silhouette pixels: exact rectangle inside [2..resolution-3]
+    zone_rgb = bytearray(resolution * resolution * 3)
+    zone_zbuf = [-math.inf] * (resolution * resolution)
+    r0 = (margin, margin, zone_front_depth)
+    r1 = (margin + usable, margin, zone_front_depth)
+    r2 = (margin + usable, margin + usable, zone_front_depth)
+    r3 = (margin, margin + usable, zone_front_depth)
+    _fill_triangle_zbuf(zone_rgb, zone_zbuf, resolution, resolution, r0, r1, r2, (255, 255, 255))
+    _fill_triangle_zbuf(zone_rgb, zone_zbuf, resolution, resolution, r0, r2, r3, (255, 255, 255))
+    zone_pixels = [idx for idx, z in enumerate(zone_zbuf) if z > -1e30]
+    if not zone_pixels:
+        return []
+
+    violations: List[Dict[str, Any]] = []
+    for inst in matched_instances:
+        acc_rgb = bytearray(resolution * resolution * 3)
+        acc_zbuf = [-math.inf] * (resolution * resolution)
+        verts = inst["verts"]
+        for i0, i1, i2 in inst["faces"]:
+            _fill_triangle_zbuf(
+                acc_rgb,
+                acc_zbuf,
+                resolution,
+                resolution,
+                to_px(verts[i0]),
+                to_px(verts[i1]),
+                to_px(verts[i2]),
+                (255, 0, 0),
+            )
+        occluded_px = sum(1 for idx in zone_pixels if acc_zbuf[idx] > zone_zbuf[idx] + 1e-3)
+        if occluded_px >= max(4, int(len(zone_pixels) * 0.005)):
+            pct = round(100.0 * occluded_px / len(zone_pixels), 1)
+            violations.append(
+                {
+                    "zone": name,
+                    "facing": facing,
+                    "instance_id": inst["instance_id"],
+                    "object_name": inst["object_name"],
+                    "occluded_pct": pct,
+                }
+            )
+    return violations
+
+
+def assemble_check(
+    input_path: Path,
+    poses_path: Path,
+    out_png: Optional[Path] = None,
+    receipt_path: Optional[Path] = None,
+    min_clearance_mm: float = 0.0,
+    hardware: Optional[Sequence[str]] = None,
+    render_png: bool = True,
+    max_tri_pair_tests: int = 250000,
+) -> Dict[str, Any]:
+    """Load component-local meshes from a .3mf, apply assembly poses, verify collisions/occlusions/height, and render."""
+    if not input_path.is_file():
+        raise FileNotFoundError(f"Input CAD/3MF file not found: {input_path}")
+    if not poses_path.is_file():
+        raise FileNotFoundError(f"Assembly poses file not found: {poses_path}")
+    if not math.isfinite(float(min_clearance_mm)) or float(min_clearance_mm) < 0.0:
+        raise ValueError(f"min_clearance_mm must be finite and >= 0, got {min_clearance_mm}")
+
+    hw_max_height_mm, hw_specs = _resolve_hardware_height_cap(hardware)
+    poses_cfg = json.loads(poses_path.read_text(encoding="utf-8"))
+    if not isinstance(poses_cfg, dict) or not isinstance(poses_cfg.get("poses"), list) or not poses_cfg["poses"]:
+        raise ValueError(f"{poses_path.name} must contain a non-empty 'poses' list.")
+
+    # Strip build-plate <item transform=...> offsets while keeping component-local geometry intact
+    scene = _load_scene(input_path, apply_build_transform=False)
+    if scene.get("unresolved_refs"):
+        raise ValueError("Unresolved 3MF references: " + "; ".join(scene["unresolved_refs"]))
+
+    by_name: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    by_id: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    by_build_idx: Dict[int, Dict[str, Any]] = {}
+    for fallback_idx, obj in enumerate(scene["objects"]):
+        bidx = int(obj.get("build_index", fallback_idx))
+        obj["build_index"] = bidx
+        by_name[str(obj["name"])].append(obj)
+        by_id[str(obj["id"])].append(obj)
+        by_build_idx[bidx] = obj
+
+    exclude_patterns = [str(p) for p in (poses_cfg.get("exclude") or [])]
+    posed_instances: List[Dict[str, Any]] = []
+    used_build_indices: set = set()
+    seen_inst_ids: set = set()
+
+    for idx, entry in enumerate(poses_cfg["poses"]):
+        if not isinstance(entry, dict):
+            raise ValueError(f"poses[{idx}] must be a JSON object.")
+        build_idx_ref = entry.get("build_index")
+        obj_id_ref = entry.get("object_id")
+        obj_name_ref = entry.get("object")
+
+        if build_idx_ref is not None:
+            if isinstance(build_idx_ref, bool) or not isinstance(build_idx_ref, int):
+                raise ValueError(f"poses[{idx}] build_index must be an integer, got {build_idx_ref!r}.")
+            src_obj = by_build_idx.get(build_idx_ref)
+            if src_obj is None:
+                raise ValueError(f"poses[{idx}] references unknown build_index {build_idx_ref!r}.")
+            if obj_id_ref is not None and str(src_obj["id"]) != str(obj_id_ref):
+                raise ValueError(f"poses[{idx}] build_index {build_idx_ref} has object_id {src_obj['id']!r}, not {obj_id_ref!r}.")
+            if obj_name_ref is not None and str(src_obj["name"]) != str(obj_name_ref):
+                raise ValueError(f"poses[{idx}] build_index {build_idx_ref} has name {src_obj['name']!r}, not {obj_name_ref!r}.")
+        elif obj_id_ref is not None:
+            matches = by_id.get(str(obj_id_ref)) or []
+            if len(matches) == 0:
+                raise ValueError(f"poses[{idx}] references unknown object_id {obj_id_ref!r}.")
+            if len(matches) > 1:
+                raise ValueError(
+                    f"poses[{idx}] object_id {obj_id_ref!r} appears in {len(matches)} repeated build items; "
+                    "specify 'build_index' to pose each copy explicitly."
+                )
+            src_obj = matches[0]
+        elif obj_name_ref is not None:
+            matches = by_name.get(str(obj_name_ref)) or []
+            if len(matches) == 0:
+                raise ValueError(
+                    f"poses[{idx}] references unknown object {obj_name_ref!r}. Available: {sorted(by_name)}"
+                )
+            if len(matches) > 1:
+                raise ValueError(
+                    f"poses[{idx}] object name {obj_name_ref!r} is ambiguous ({len(matches)} build items); "
+                    "specify 'build_index' (or unique 'object_id')."
+                )
+            src_obj = matches[0]
+        else:
+            raise ValueError(f"poses[{idx}] must specify 'object', 'object_id', or 'build_index'.")
+
+        inst_id = str(entry.get("instance_id") or src_obj["name"])
+        if inst_id in seen_inst_ids:
+            raise ValueError(f"Duplicate instance_id {inst_id!r} in {poses_path.name}.")
+        seen_inst_ids.add(inst_id)
+        used_build_indices.add(int(src_obj["build_index"]))
+
+        translate = entry.get("translate") or [0.0, 0.0, 0.0]
+        rotate_deg = entry.get("rotate_deg") or [0.0, 0.0, 0.0]
+        if len(translate) != 3 or len(rotate_deg) != 3:
+            raise ValueError(f"poses[{idx}] translate and rotate_deg must each have 3 numbers.")
+
+        raw_all_verts: List[Tuple[float, float, float]] = []
+        for part in src_obj["parts"]:
+            raw_all_verts.extend(part["verts"])
+        rmin, rmax = _mesh_bbox(raw_all_verts)
+
+        pivot_spec = entry.get("pivot", "origin")
+        if pivot_spec == "origin":
+            pivot = (0.0, 0.0, 0.0)
+        elif pivot_spec == "bbox_center":
+            pivot = ((rmin[0] + rmax[0]) * 0.5, (rmin[1] + rmax[1]) * 0.5, (rmin[2] + rmax[2]) * 0.5)
+        elif isinstance(pivot_spec, list) and len(pivot_spec) == 3:
+            pivot = (float(pivot_spec[0]), float(pivot_spec[1]), float(pivot_spec[2]))
+        else:
+            raise ValueError(f"poses[{idx}] invalid pivot {pivot_spec!r}; use 'origin', 'bbox_center', or [x,y,z].")
+
+        posed_parts = []
+        merged_verts: List[Tuple[float, float, float]] = []
+        merged_faces: List[Tuple[int, int, int]] = []
+        for part in src_obj["parts"]:
+            tv = _transform_verts_pose(part["verts"], translate, rotate_deg, pivot)
+            v_off = len(merged_verts)
+            merged_verts.extend(tv)
+            merged_faces.extend((a + v_off, b + v_off, c + v_off) for a, b, c in part["faces"])
+            posed_parts.append(
+                {
+                    "part_id": part["part_id"],
+                    "verts": tv,
+                    "faces": part["faces"],
+                    "tri_slots": part["tri_slots"],
+                    "has_paint": part["has_paint"],
+                }
+            )
+        bmin, bmax = _mesh_bbox(merged_verts)
+        posed_instances.append(
+            {
+                "instance_id": inst_id,
+                "build_index": int(src_obj["build_index"]),
+                "object_id": str(src_obj["id"]),
+                "object_name": str(src_obj["name"]),
+                "role": str(entry.get("role") or "part"),
+                "parts": posed_parts,
+                "verts": merged_verts,
+                "faces": merged_faces,
+                "component_sample_pts": _connected_component_sample_points(merged_verts, merged_faces),
+                "bbox_min": bmin,
+                "bbox_max": bmax,
+            }
+        )
+
+    # Every .3mf build item (including repeated copies of the same objectid) must be posed or explicitly excluded
+    unaccounted = []
+    for obj in scene["objects"]:
+        bidx = int(obj["build_index"])
+        oid = str(obj["id"])
+        oname = str(obj["name"])
+        if bidx in used_build_indices:
+            continue
+        item_key = f"{oid}#{bidx}"
+        if any(fnmatch.fnmatch(oname, pat) or pat in (oid, item_key) for pat in exclude_patterns):
+            continue
+        unaccounted.append(f"{oname}[build_index={bidx}]")
+    if unaccounted:
+        raise ValueError(
+            f"Build items in {input_path.name} are neither posed nor excluded in {poses_path.name}: {sorted(unaccounted)}"
+        )
+
+    # Validate allowed_contacts
+    allowed_pairs: set = set()
+    for pair in poses_cfg.get("allowed_contacts") or []:
+        if not isinstance(pair, list) or len(pair) != 2:
+            raise ValueError(f"Invalid allowed_contacts entry {pair!r}; expected [instance_a, instance_b].")
+        a_id, b_id = str(pair[0]), str(pair[1])
+        if a_id not in seen_inst_ids or b_id not in seen_inst_ids:
+            raise ValueError(f"allowed_contacts references unknown instance_id in {pair!r}.")
+        allowed_pairs.add(tuple(sorted((a_id, b_id))))
+
+    findings: List[Finding] = []
+    collisions: List[Dict[str, Any]] = []
+    clearance_violations: List[Dict[str, Any]] = []
+    inconclusive_pairs: List[Dict[str, Any]] = []
+    pair_checks: List[Dict[str, Any]] = []
+
+    for i in range(len(posed_instances)):
+        for j in range(i + 1, len(posed_instances)):
+            ia, ib = posed_instances[i], posed_instances[j]
+            key = tuple(sorted((ia["instance_id"], ib["instance_id"])))
+            if key in allowed_pairs:
+                pair_checks.append({"pair": list(key), "status": "allowed_contact", "min_distance_mm": None})
+                continue
+            status, dist_mm = _check_pair_collision_and_clearance(
+                ia, ib, min_clearance_mm=min_clearance_mm, max_tri_pair_tests=max_tri_pair_tests
+            )
+            pair_checks.append({"pair": list(key), "status": status, "min_distance_mm": dist_mm})
+            if status == "collision":
+                collisions.append({"pair": list(key), "min_distance_mm": 0.0})
+                findings.append(
+                    Finding(
+                        rule="collision",
+                        severity="fail",
+                        message=f"Assembled parts collide: {key[0]} intersects {key[1]}.",
+                        plain=f"{key[0]} and {key[1]} physically bump into each other when assembled",
+                        value=0.0,
+                        object_name=f"{key[0]}+{key[1]}",
+                    )
+                )
+            elif status == "clearance":
+                clearance_violations.append({"pair": list(key), "min_distance_mm": dist_mm})
+                findings.append(
+                    Finding(
+                        rule="clearance",
+                        severity="fail",
+                        message=(
+                            f"Assembled parts {key[0]} and {key[1]} have only {dist_mm}mm clearance "
+                            f"(below --min-clearance-mm {min_clearance_mm}mm)."
+                        ),
+                        plain=f"{key[0]} and {key[1]} are only {dist_mm}mm apart when assembled",
+                        value=dist_mm,
+                        object_name=f"{key[0]}+{key[1]}",
+                    )
+                )
+            elif status == "inconclusive":
+                inconclusive_pairs.append({"pair": list(key)})
+                findings.append(
+                    Finding(
+                        rule="collision",
+                        severity="fail",
+                        message=f"Collision check for {key[0]} vs {key[1]} exceeded triangle test budget ({max_tri_pair_tests}); result is INCONCLUSIVE.",
+                        plain=f"could not finish collision test between {key[0]} and {key[1]} within triangle budget",
+                        object_name=f"{key[0]}+{key[1]}",
+                    )
+                )
+
+    occlusions: List[Dict[str, Any]] = []
+    for zone in poses_cfg.get("no_occlude_zones") or []:
+        for occ in _check_occlusion_zone(zone, posed_instances):
+            occlusions.append(occ)
+            findings.append(
+                Finding(
+                    rule="occlusion",
+                    severity="fail",
+                    message=(
+                        f"Assembled part {occ['instance_id']} blocks {occ['occluded_pct']}% of protected zone "
+                        f"{occ['zone']!r} from {occ['facing']} view."
+                    ),
+                    plain=f"{occ['instance_id']} covers {occ['occluded_pct']}% of {occ['zone']} from the front",
+                    value=occ["occluded_pct"],
+                    object_name=occ["instance_id"],
+                )
+            )
+
+    # Assembled overall bounding box & hardware height budget
+    all_mins = [inst["bbox_min"] for inst in posed_instances]
+    all_maxs = [inst["bbox_max"] for inst in posed_instances]
+    asm_min = [round(min(b[k] for b in all_mins), 3) for k in range(3)]
+    asm_max = [round(max(b[k] for b in all_maxs), 3) for k in range(3)]
+    asm_size = [round(asm_max[k] - asm_min[k], 2) for k in range(3)]
+    asm_height = asm_size[2]
+
+    if hw_max_height_mm is not None and asm_height > hw_max_height_mm + 1e-6:
+        findings.append(
+            Finding(
+                rule="hardware_height",
+                severity="fail",
+                message=(
+                    f"Assembled height {asm_height}mm exceeds hardware max_shell_height_mm "
+                    f"{hw_max_height_mm:.1f}mm ({', '.join(h['id'] for h in hw_specs)})."
+                ),
+                plain=f"assembled height is {asm_height:.1f}mm, over the {hw_max_height_mm:.0f}mm mechanism limit",
+                value=asm_height,
+            )
+        )
+
+    assembled_scene = {
+        "objects": [
+            {"id": inst["instance_id"], "name": inst["instance_id"], "parts": inst["parts"]}
+            for inst in posed_instances
+        ],
+        "palette": scene["palette"],
+        "has_paint_color": scene["has_paint_color"],
+        "extruders_used": scene["extruders_used"],
+        "unresolved_refs": [],
+    }
+    png_generated = False
+    png_path_str: Optional[str] = None
+    render_note: Optional[str] = None
+    if render_png:
+        target_png = out_png or input_path.with_name(f"{input_path.stem}_assembled.png")
+        ok, note = _render_turnaround_png(
+            assembled_scene,
+            target_png,
+            title=f"ASSEMBLED {input_path.name}",
+            views_mode="assembly",
+        )
+        png_generated = ok
+        png_path_str = str(target_png.resolve()) if ok else None
+        render_note = note
+
+    blockers = [f.message for f in findings]
+    if inconclusive_pairs and not collisions and not clearance_violations and not occlusions and not (
+        hw_max_height_mm is not None and asm_height > hw_max_height_mm + 1e-6
+    ):
+        verdict = "INCONCLUSIVE"
+    elif blockers:
+        verdict = "FAIL"
+    else:
+        verdict = "OK"
+
+    receipt: Dict[str, Any] = {
+        "schema_version": "1.0",
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "input_path": str(input_path.resolve()),
+        "input_name": input_path.name,
+        "input_sha256": sha256_file(input_path),
+        "poses_path": str(poses_path.resolve()),
+        "poses_sha256": sha256_file(poses_path),
+        "euler_order": "extrinsic_XYZ",
+        "min_clearance_mm": float(min_clearance_mm),
+        "hardware_specs": hw_specs,
+        "hardware_max_height_mm": hw_max_height_mm,
+        "assembled_bbox_min": asm_min,
+        "assembled_bbox_max": asm_max,
+        "assembled_size_mm": asm_size,
+        "assembled_height_mm": asm_height,
+        "verdict": verdict,
+        "blockers": blockers,
+        "collisions": collisions,
+        "clearance_violations": clearance_violations,
+        "inconclusive_pairs": inconclusive_pairs,
+        "occlusions": occlusions,
+        "pair_checks": pair_checks,
+        "findings": [f.to_dict() for f in findings],
+        "png_generated": png_generated,
+        "png_path": png_path_str,
+        "render_note": render_note,
+    }
+    target_receipt = receipt_path or input_path.with_name("assembly-check-receipt.json")
+    target_receipt.parent.mkdir(parents=True, exist_ok=True)
+    target_receipt.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    receipt["receipt_path"] = str(target_receipt.resolve())
+    return receipt
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Pure-stdlib pre-slice CAD FDM physics linter and multi-view/cross-section previewer."
@@ -2366,14 +3441,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ins.add_argument("--overhang-limit", type=float, default=DEFAULT_OVERHANG_LIMIT_DEG, help="Max unsupported overhang angle from vertical in degrees (default 45.0).")
     p_ins.add_argument("--printer", choices=sorted(bambu_printers.PRINTERS), default=None, help="Printer whose build volume applies (default: read from the .3mf, then $PANDA_PRINTER, then p2s).")
     p_ins.add_argument("--bed", default=None, help="Explicit build volume X,Y,Z in mm (overrides --printer; P2S is 256,256,256).")
+    p_ins.add_argument("--hardware", action="append", default=[], help="Hardware mechanism ID to enforce max_shell_height_mm and profile compatibility (repeatable).")
     p_ins.add_argument("--accept", action="append", default=[], help="Accept known findings baseline as RULE=COUNT (repeatable).")
     p_ins.add_argument("--strict-warnings", action="store_true", help="Treat printability warnings as blocking failures.")
-    p_ins.add_argument("--views", choices=("turnaround", "operator", "full"), default="turnaround", help="Preview panel layout (turnaround=4 angles, operator=iso/back/top/underside, full=6-panel).")
+    p_ins.add_argument("--views", choices=("turnaround", "operator", "assembly", "full"), default="turnaround", help="Preview panel layout (turnaround=4 angles, operator=iso/back/top/underside, assembly=front-ortho/3-4/side, full=6-panel).")
     p_ins.add_argument("--cut", default=None, help="Cross-section clipping plane AXIS=MM (e.g. 'z=5.0' or 'x=0').")
     p_ins.add_argument("--allow-non-watertight", action="store_true", help="Downgrade open/non-manifold edges to warnings.")
     p_ins.add_argument("--no-render", action="store_true", help="Skip PNG rendering.")
     p_ins.add_argument("--out-png", default=None, help="Explicit output path for preview PNG.")
     p_ins.add_argument("--receipt", default=None, help="Explicit output path for cad-preview-receipt.json.")
+
+    p_asm = sub.add_parser("assemble-check", help="Place .3mf objects at assembled poses, check collisions/occlusions/height, render assembly views, and emit SHA-256 receipt.")
+    p_asm.add_argument("--input", required=True, help="Path to packed .3mf file.")
+    p_asm.add_argument("--poses", required=True, help="Path to assembly_poses.json mapping objects to assembled transforms.")
+    p_asm.add_argument("--out-png", default=None, help="Explicit output path for assembled 4-view PNG.")
+    p_asm.add_argument("--out-json", default=None, help="Explicit output path for assembly-check-receipt.json.")
+    p_asm.add_argument("--min-clearance-mm", type=float, default=0.0, help="Minimum required gap in mm between non-contact parts (default 0.0).")
+    p_asm.add_argument("--hardware", action="append", default=[], help="Hardware mechanism ID to enforce assembled max_shell_height_mm (repeatable).")
+    p_asm.add_argument("--no-render", action="store_true", help="Skip assembled PNG rendering.")
+    p_asm.add_argument("--fail-on-collision", action="store_true", help="Exit non-zero if verdict is FAIL or INCONCLUSIVE.")
 
     args = parser.parse_args(argv)
     try:
@@ -2397,9 +3483,24 @@ def main(argv: Optional[List[str]] = None) -> int:
                 views=args.views,
                 cut=args.cut,
                 printer=args.printer,
+                hardware=args.hardware,
             )
             print(json.dumps(result, indent=2))
             return 0 if result["verdict"] == "PASS" else 2
+        if args.command == "assemble-check":
+            result = assemble_check(
+                input_path=Path(args.input),
+                poses_path=Path(args.poses),
+                out_png=Path(args.out_png) if args.out_png else None,
+                receipt_path=Path(args.out_json) if args.out_json else None,
+                min_clearance_mm=args.min_clearance_mm,
+                hardware=args.hardware,
+                render_png=not args.no_render,
+            )
+            print(json.dumps(result, indent=2))
+            if args.fail_on_collision and result["verdict"] != "OK":
+                return 2
+            return 0
     except Exception as exc:
         print(json.dumps({"verdict": "BLOCKED", "error": str(exc)}, indent=2))
         return 2

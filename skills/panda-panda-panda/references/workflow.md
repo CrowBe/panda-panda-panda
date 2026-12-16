@@ -90,17 +90,30 @@ mkdir -p "$OUT_DIR"
 python3 "$SCRIPTS_ROOT/bambu_cad_preview.py" inspect \
   --input "${PACKED_3MF:?Set PACKED_3MF}" \
   --profile "${CAD_PROFILE:-standard}" \
+  ${HARDWARE_ID:+--hardware "$HARDWARE_ID"} \
   --out-png "$OUT_DIR/cad_turnaround.png" \
   --receipt "$OUT_DIR/cad-preview-receipt.json"
+
+# For multi-part builds with mounted badges, hats, or face plates, verify assembled poses first:
+# python3 "$SCRIPTS_ROOT/bambu_cad_preview.py" assemble-check \
+#   --input "$PACKED_3MF" \
+#   --poses "$OUT_DIR/assembly_poses.json" \
+#   ${HARDWARE_ID:+--hardware "$HARDWARE_ID"} \
+#   --min-clearance-mm 0.5 \
+#   --out-png "$OUT_DIR/assembled_preview.png" \
+#   --out-json "$OUT_DIR/assembly-check-receipt.json" \
+#   --fail-on-collision
 
 python3 "$SCRIPTS_ROOT/bambu_slice_gate.py" slice \
   --input "$PACKED_3MF" \
   --outputdir "$OUT_DIR" \
   --cad-receipt "$OUT_DIR/cad-preview-receipt.json" \
+  ${ASSEMBLY_RECEIPT:+--assembly-receipt "$ASSEMBLY_RECEIPT"} \
+  ${HARDWARE_ID:+--hardware "$HARDWARE_ID"} \
   --check-runway
 ```
 
-Visually inspect both `$OUT_DIR/cad_turnaround.png` and `$OUT_DIR/plate_1.png` and confirm `verdict == "PROCEED"` before opening the GUI.
+Visually inspect `$OUT_DIR/cad_turnaround.png`, `$OUT_DIR/assembled_preview.png` (when multi-part), and `$OUT_DIR/plate_1.png`, and confirm `verdict == "PROCEED"` before opening the GUI. Note: `--hardware` weight certification (such as `windup_walking_small` `<= 20 g`) requires an isolated 1-object shell slice because Bambu Studio `slice_info.config` reports plate-wide grams only.
 
 ## 7. `print` — Clear-bed check, stealth single-instance send, and `RUNNING` confirmation
 

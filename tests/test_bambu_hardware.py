@@ -306,3 +306,46 @@ def test_validation_errors_and_malformed_json(tmp_path: Path) -> None:
     rc_bad, out_bad = run_cli("inventory", "--file", str(inv))
     assert rc_bad == 2
     assert out_bad["verdict"] == "ERROR"
+
+
+def test_windup_walker_catalog_measurements_and_inventory_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys as _sys
+    scripts_dir = str(SCRIPT.parent)
+    if scripts_dir not in _sys.path:
+        _sys.path.insert(0, scripts_dir)
+    import bambu_hardware  # noqa: E402
+
+    # Measurements CLI exposes verified jarbins reference profile under `spec`
+    lookup = subprocess.check_output(
+        [sys.executable, str(SCRIPT.with_name("bambu_measurements.py")), "lookup", "--category", "hardware", "--key", "windup_walking_small"],
+        text=True,
+    )
+    measured = json.loads(lookup)["spec"]
+    assert measured["key_axis_when_face_neg_y"] == "-X"
+    assert measured["max_shell_weight_g"] == 20.0
+    assert measured["max_shell_height_mm"] == 52.0
+
+    # Inventory-first resolver honors $PPP_HOME overrides while falling back to catalog defaults
+    monkeypatch.setenv("PPP_HOME", str(tmp_path))
+    cat_res = bambu_hardware.resolve_hardware_spec("windup_walking_small")
+    assert cat_res["source"] == "catalog"
+    assert cat_res["cad_spec"]["key_axis_when_face_neg_y"] == "-X"
+    assert cat_res["cad_spec"]["max_shell_weight_g"] == 20.0
+    assert cat_res["cad_spec"]["max_shell_height_mm"] == 52.0
+
+    inv = tmp_path / "hardware_inventory.json"
+    rc, _ = run_cli(
+        "add",
+        "--file",
+        str(inv),
+        "--id",
+        "windup_walking_small",
+        "--cad-spec",
+        json.dumps({"max_shell_weight_g": 18.5, "max_shell_height_mm": 48.0}),
+    )
+    assert rc == 0
+    inv_res = bambu_hardware.resolve_hardware_spec("windup_walking_small")
+    assert inv_res["source"] == "inventory"
+    assert inv_res["cad_spec"]["max_shell_weight_g"] == 18.5
+    assert inv_res["cad_spec"]["max_shell_height_mm"] == 48.0
+    assert inv_res["cad_spec"]["key_axis_when_face_neg_y"] == "-X"

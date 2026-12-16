@@ -7,6 +7,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -14,13 +15,14 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import bambu_hardware  # noqa: E402
 import bambu_preflight  # noqa: E402
 
 
@@ -58,6 +60,10 @@ def _extract_slice_info_metrics(exported_3mf: Path, plate_index: Optional[int] =
                 metrics["weight_g"] = round(float(val), 2)
             except ValueError:
                 pass
+    obj_els = plate.findall("object")
+    if obj_els:
+        active_objs = [el for el in obj_els if str(el.attrib.get("skipped", "false")).strip().lower() != "true"]
+        metrics["object_count"] = len(active_objs)
     return metrics
 
 
@@ -191,6 +197,168 @@ def verify_cad_receipt(
     return blockers, warnings, info
 
 
+def verify_assembly_receipt(
+    input_path: Path,
+    input_sha256: str,
+    assembly_receipt: Optional[Path],
+) -> Tuple[List[str], List[str], Optional[Dict[str, Any]]]:
+    """Verify SHA-256-bound assembly-check-receipt.json when explicitly provided or auto-discovered beside input."""
+    candidate = assembly_receipt
+    explicit = candidate is not None
+    if candidate is None:
+        sibling = input_path.with_name("assembly-check-receipt.json")
+        if sibling.is_file():
+            candidate = sibling
+    if candidate is None:
+        return [], [], None
+
+    blockers: List[str] = []
+    warnings: List[str] = []
+    info: Dict[str, Any] = {
+        "required": explicit,
+        "verified": False,
+        "receipt_path": str(candidate.resolve()) if candidate.exists() else str(candidate),
+    }
+    if not candidate.is_file():
+        blockers.append(
+            f"Assembly receipt not found at {candidate}. Run scripts/bambu_cad_preview.py assemble-check first."
+        )
+        return blockers, warnings, info
+
+    try:
+        data = json.loads(candidate.read_text(encoding="utf-8"))
+    except Exception as exc:
+        blockers.append(f"Failed to parse assembly receipt {candidate}: {exc}")
+        return blockers, warnings, info
+
+    verdict = data.get("verdict")
+    if verdict != "OK":
+        blockers.append(f"Assembly check receipt verdict is {verdict!r} (expected 'OK').")
+    if data.get("input_sha256") != input_sha256:
+        blockers.append(
+            "Assembly check receipt input_sha256 mismatch (stale receipt after .3mf edit). "
+            f"Expected {input_sha256[:12]}..., receipt has {str(data.get('input_sha256', ''))[:12]}...."
+        )
+    poses_sha = data.get("poses_sha256")
+    if not poses_sha:
+        blockers.append("Assembly check receipt is missing poses_sha256.")
+    else:
+        poses_path_raw = data.get("poses_path")
+        if poses_path_raw:
+            poses_p = Path(poses_path_raw)
+            if poses_p.is_file():
+                actual_poses_sha = sha256_file(poses_p)
+                if actual_poses_sha != poses_sha:
+                    blockers.append(
+                        "Assembly check receipt poses_sha256 mismatch (stale receipt after poses JSON edit)."
+                    )
+
+    info["verified"] = len(blockers) == 0
+    info["verdict"] = verdict
+    info["assembled_height_mm"] = data.get("assembled_height_mm")
+    return blockers, warnings, info
+
+
+def evaluate_payload_budget(
+    weight_g: Optional[float],
+    object_count: Optional[int],
+    hardware_ids: Optional[Sequence[str]],
+    max_weight_g: Optional[float],
+    allow_overweight: bool = False,
+) -> Tuple[List[str], List[str], Optional[Dict[str, Any]]]:
+    """Validate sliced weight against hardware single-shell limits and explicit whole-plate caps."""
+    if max_weight_g is not None:
+        mw = float(max_weight_g)
+        if not math.isfinite(mw) or mw <= 0.0:
+            raise ValueError(f"--max-weight-g must be finite and > 0, got {max_weight_g}")
+
+    hw_specs: List[Dict[str, Any]] = []
+    hw_caps: List[float] = []
+    for hid in hardware_ids or []:
+        raw = str(hid or "").strip()
+        if not raw:
+            raise ValueError("--hardware value must be non-empty.")
+        spec_entry = bambu_hardware.resolve_hardware_spec(raw)
+        cad_spec = spec_entry.get("cad_spec") or {}
+        hw_w = cad_spec.get("max_shell_weight_g")
+        if hw_w is not None:
+            hw_w_f = float(hw_w)
+            if not math.isfinite(hw_w_f) or hw_w_f <= 0.0:
+                raise ValueError(f"Hardware {raw!r} has invalid max_shell_weight_g={hw_w!r}")
+            hw_caps.append(hw_w_f)
+        hw_specs.append(
+            {
+                "id": spec_entry["id"],
+                "source": spec_entry["source"],
+                "max_shell_weight_g": float(hw_w) if hw_w is not None else None,
+            }
+        )
+
+    hw_max_shell_weight_g = min(hw_caps) if hw_caps else None
+    plate_cap_g = float(max_weight_g) if max_weight_g is not None else None
+    if hw_max_shell_weight_g is None and plate_cap_g is None:
+        return [], [], (
+            {"hardware_specs": hw_specs, "verdict": "NO_WEIGHT_CAP"} if hw_specs else None
+        )
+
+    blockers: List[str] = []
+    warnings: List[str] = []
+
+    valid_weight: Optional[float] = None
+    if weight_g is not None:
+        try:
+            wf = float(weight_g)
+            if wf > 0.0 and wf == wf and wf != float("inf"):
+                valid_weight = round(wf, 2)
+        except (TypeError, ValueError):
+            valid_weight = None
+
+    if valid_weight is None:
+        blockers.append(
+            "Sliced plate weight_g is missing or invalid; cannot verify payload weight budget."
+        )
+    else:
+        if plate_cap_g is not None and valid_weight > plate_cap_g + 1e-6:
+            msg = f"Sliced plate weight {valid_weight}g exceeds --max-weight-g {plate_cap_g}g."
+            if allow_overweight:
+                warnings.append(msg + " (permitted via --allow-overweight)")
+            else:
+                blockers.append(msg)
+
+        if hw_max_shell_weight_g is not None:
+            hw_names = ", ".join(h["id"] for h in hw_specs if h["max_shell_weight_g"] is not None)
+            if object_count is None or object_count != 1:
+                msg = (
+                    f"Cannot certify single-shell hardware weight budget <= {hw_max_shell_weight_g}g ({hw_names}) "
+                    f"on a plate with object_count={object_count} (slice_info.config reports plate-wide grams only). "
+                    "Slice the shell alone as a 1-object plate to verify its real weight (or pass --allow-overweight)."
+                )
+                if allow_overweight:
+                    warnings.append(msg)
+                else:
+                    blockers.append(msg)
+            elif valid_weight > hw_max_shell_weight_g + 1e-6:
+                msg = (
+                    f"Sliced shell weight {valid_weight}g exceeds hardware max_shell_weight_g "
+                    f"{hw_max_shell_weight_g}g ({hw_names}). Use thinner walls (2 loops) and lightning infill."
+                )
+                if allow_overweight:
+                    warnings.append(msg + " (permitted via --allow-overweight)")
+                else:
+                    blockers.append(msg)
+
+    report = {
+        "hardware_specs": hw_specs,
+        "hardware_max_shell_weight_g": hw_max_shell_weight_g,
+        "plate_max_weight_g": plate_cap_g,
+        "sliced_weight_g": valid_weight,
+        "object_count": object_count,
+        "allow_overweight": bool(allow_overweight),
+        "verdict": "PASS" if not blockers else "BLOCKED",
+    }
+    return blockers, warnings, report
+
+
 def extract_plate_preview(
     exported_3mf: Path,
     out_dir: Path,
@@ -214,6 +382,47 @@ def extract_plate_preview(
         return None, f"Exported sliced archive {exported_3mf.name} is corrupt (not a valid ZIP/.3mf)"
 
 
+def _count_input_build_items(path: Path, plate_index: Optional[int] = None) -> Optional[int]:
+    """Count objects on the selected plate of a .3mf archive without counting unrelated plates."""
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            names = set(zf.namelist())
+            # Prefer per-plate <model_instance> assignments from Metadata/model_settings.config when present
+            if "Metadata/model_settings.config" in names:
+                ms_root = ET.fromstring(zf.read("Metadata/model_settings.config"))
+                plates = ms_root.findall("plate")
+                if plates:
+                    target_idx = int(plate_index) if plate_index is not None else 1
+                    matched_plate = None
+                    for pos, p_el in enumerate(plates, start=1):
+                        pid = None
+                        for meta in p_el.findall("metadata"):
+                            if meta.attrib.get("key") == "plater_id":
+                                pid = meta.attrib.get("value", "").strip()
+                                break
+                        if pid == str(target_idx) or (pid is None and pos == target_idx):
+                            matched_plate = p_el
+                            break
+                    if matched_plate is not None:
+                        instances = matched_plate.findall("model_instance")
+                        if instances:
+                            return len(instances)
+                    # Multi-plate archive where selected plate had no countable instance entries -> unavailable
+                    if len(plates) > 1 or target_idx != 1:
+                        return None
+
+            # Fallback to 3D/3dmodel.model <item> count ONLY for single-plate archives on plate 1
+            if plate_index is not None and int(plate_index) != 1:
+                return None
+            if "3D/3dmodel.model" not in names:
+                return None
+            root = ET.fromstring(zf.read("3D/3dmodel.model"))
+            items = [el for el in root.iter() if el.tag.endswith("}item") or el.tag == "item"]
+            return len(items) if items else None
+    except Exception:
+        return None
+
+
 def run_slice_gate(
     input_path: Path,
     output_dir: Path,
@@ -231,9 +440,23 @@ def run_slice_gate(
     verdict_out: Optional[Path] = None,
     timeout: int = 300,
     plate_index: Optional[int] = None,
+    hardware: Optional[Sequence[str]] = None,
+    max_weight_g: Optional[float] = None,
+    assembly_receipt: Optional[Path] = None,
+    allow_overweight: bool = False,
 ) -> Dict[str, Any]:
     if not input_path.is_file():
         raise FileNotFoundError(f"Input .3mf file not found: {input_path}")
+    # Fail fast on invalid weight cap or unknown hardware ID before invoking Bambu Studio
+    if max_weight_g is not None:
+        mw = float(max_weight_g)
+        if not math.isfinite(mw) or mw <= 0.0:
+            raise ValueError(f"--max-weight-g must be finite and > 0, got {max_weight_g}")
+    for hid in hardware or []:
+        spec_entry = bambu_hardware.resolve_hardware_spec(str(hid))
+        hw_w = (spec_entry.get("cad_spec") or {}).get("max_shell_weight_g")
+        if hw_w is not None and (not math.isfinite(float(hw_w)) or float(hw_w) <= 0.0):
+            raise ValueError(f"Hardware {hid!r} has invalid max_shell_weight_g={hw_w!r}")
 
     output_dir.mkdir(parents=True, exist_ok=True)
     input_sha256 = sha256_file(input_path)
@@ -253,6 +476,14 @@ def run_slice_gate(
     )
     blockers.extend(rcpt_blockers)
     warnings.extend(rcpt_warnings)
+
+    asm_blockers, asm_warnings, asm_info = verify_assembly_receipt(
+        input_path=input_path,
+        input_sha256=input_sha256,
+        assembly_receipt=assembly_receipt,
+    )
+    blockers.extend(asm_blockers)
+    warnings.extend(asm_warnings)
 
     cli_command: Optional[List[str]] = None
     cli_returncode: Optional[int] = None
@@ -356,6 +587,9 @@ def run_slice_gate(
         weight_val = plate0.get("weight")
         if weight_val is None:
             weight_val = si_metrics.get("weight_g")
+        obj_count = si_metrics.get("object_count")
+        if obj_count is None:
+            obj_count = _count_input_build_items(input_path, plate_index=resolved_plate)
         slice_summary = {
             "return_code": rc_val,
             "warning_message": warn_msg,
@@ -363,6 +597,7 @@ def run_slice_gate(
             "plate_index": resolved_plate,
             "prediction_seconds": pred_sec,
             "weight_g": weight_val,
+            "object_count": obj_count,
             "filaments": plate0.get("filaments") or [],
         }
     elif mock_result_json is not None or cli_returncode == 0:
@@ -439,6 +674,16 @@ def run_slice_gate(
         except Exception as exc:
             blockers.append(f"AMS runway check failed: {exc}")
 
+    payload_blockers, payload_warnings, payload_budget = evaluate_payload_budget(
+        weight_g=slice_summary.get("weight_g"),
+        object_count=slice_summary.get("object_count"),
+        hardware_ids=hardware,
+        max_weight_g=max_weight_g,
+        allow_overweight=allow_overweight,
+    )
+    blockers.extend(payload_blockers)
+    warnings.extend(payload_warnings)
+
     verdict = "PROCEED" if not blockers else "BLOCKED"
     report = {
         "schema_version": "1.0",
@@ -453,6 +698,8 @@ def run_slice_gate(
         "cli_command": cli_command,
         "cli_returncode": cli_returncode,
         "cad_receipt": rcpt_info,
+        "assembly_receipt": asm_info,
+        "payload_budget": payload_budget,
         "slice_summary": slice_summary,
         "runway": runway_report,
         "blockers": blockers,
@@ -487,6 +734,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_slice.add_argument("--verdict-out", default=None, help="Explicit output path for slice-gate-verdict.json.")
     p_slice.add_argument("--timeout", type=int, default=300, help="Subprocess timeout in seconds (default 300).")
     p_slice.add_argument("--plate", type=int, default=None, help="Explicit 1-based plate index (required for multi-plate archives).")
+    p_slice.add_argument("--hardware", action="append", default=[], help="Hardware mechanism ID to enforce single-shell max_shell_weight_g (repeatable).")
+    p_slice.add_argument("--max-weight-g", type=float, default=None, help="Explicit whole-plate maximum weight budget in grams.")
+    p_slice.add_argument("--assembly-receipt", default=None, help="Path to assembly-check-receipt.json (auto-discovered beside input if present).")
+    p_slice.add_argument("--allow-overweight", action="store_true", help="Downgrade payload weight budget failures to warnings.")
 
     args = parser.parse_args(argv)
     try:
@@ -508,6 +759,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 verdict_out=Path(args.verdict_out) if args.verdict_out else None,
                 timeout=args.timeout,
                 plate_index=args.plate,
+                hardware=args.hardware,
+                max_weight_g=args.max_weight_g,
+                assembly_receipt=Path(args.assembly_receipt) if args.assembly_receipt else None,
+                allow_overweight=args.allow_overweight,
             )
             print(json.dumps(report, indent=2))
             return 0 if report["verdict"] == "PROCEED" else 2
