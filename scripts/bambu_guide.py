@@ -2241,6 +2241,7 @@ def _validate_stopmotion_spec(
     height: Optional[int] = None,
     encoder: str = "auto",
     base_dir: Optional[Path] = None,
+    allow_slideshow: bool = False,
 ) -> Dict[str, Any]:
     """Validate and normalize a stop-motion storyboard spec before running any encoder."""
     if not isinstance(spec, dict):
@@ -2328,6 +2329,42 @@ def _validate_stopmotion_spec(
             "frames": norm_frames,
         })
 
+    per_shot_unique = [len({f["path"] for f in sh["frames"]}) for sh in norm_shots]
+    multi_frame_shots = sum(1 for n in per_shot_unique if n >= 2)
+    if not allow_slideshow and len(norm_shots) >= 2 and multi_frame_shots == 0:
+        raise ValueError(
+            "Stop-motion storyboard has only 1 unique photo per shot (slideshow). "
+            "Generate locked-camera multi-frame motion sequences (3-6 sequential photos per action shot) "
+            "or pass --allow-slideshow to override."
+        )
+
+    static_bookend_kinds = frozenset({"flatlay", "parts_flatlay", "intro", "finished_hero"})
+    static_bookend_ids = frozenset({"parts_flatlay", "parts", "flatlay", "intro", "finished_hero", "hero"})
+    warnings: List[str] = []
+    if len(norm_shots) >= 2:
+        sparse_shots = []
+        for idx, count in enumerate(per_shot_unique):
+            if count >= 3:
+                continue
+            raw_kind = str(raw_shots[idx].get("kind") or "").strip().lower()
+            shot_id = str(norm_shots[idx]["id"]).strip().lower()
+            if raw_kind in static_bookend_kinds or shot_id in static_bookend_ids:
+                continue
+            sparse_shots.append(norm_shots[idx]["chapter"])
+        if sparse_shots:
+            warnings.append(
+                "Low stop-motion frame density (<3 unique photos) in shots: "
+                + ", ".join(sparse_shots)
+                + ". Aim for 4-6 pixel-locked sequential frames per action shot."
+            )
+
+    motion_density = {
+        "total_shots": len(norm_shots),
+        "multi_frame_shots": multi_frame_shots,
+        "unique_photos": len(unique_paths),
+        "avg_photos_per_shot": round(sum(per_shot_unique) / float(len(norm_shots)), 2),
+    }
+
     return {
         "out_mp4": out_mp4,
         "out_gif": out_gif,
@@ -2336,6 +2373,8 @@ def _validate_stopmotion_spec(
         "height": height_val,
         "shots": norm_shots,
         "unique_paths": unique_paths,
+        "motion_density": motion_density,
+        "warnings": warnings,
     }
 
 
@@ -2544,6 +2583,7 @@ def build_stopmotion(
     caption_bar: bool = True,
     encoder: str = "auto",
     base_dir: Optional[Path] = None,
+    allow_slideshow: bool = False,
 ) -> Dict[str, Any]:
     """Compile locked-camera real-life stop-motion photos into a 24fps H.264 MP4 (and optional GIF)."""
     validated = _validate_stopmotion_spec(
@@ -2555,6 +2595,7 @@ def build_stopmotion(
         height=height,
         encoder=encoder,
         base_dir=base_dir,
+        allow_slideshow=allow_slideshow,
     )
     out_mp4: Path = validated["out_mp4"]
     out_gif: Optional[Path] = validated["out_gif"]
@@ -2647,6 +2688,9 @@ def build_stopmotion(
         result["gif"] = str(out_gif)
         result["gif_bytes"] = out_gif.stat().st_size
 
+    result["motion_density"] = validated["motion_density"]
+    if validated["warnings"]:
+        result["warnings"] = list(validated["warnings"])
     return result
 
 
@@ -2684,6 +2728,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         choices=["auto", "pillow", "ffmpeg"],
         default="auto",
         help="Encoder backend: auto (Pillow + ffmpeg with pure-ffmpeg fallback), pillow, or ffmpeg.",
+    )
+    p_sm.add_argument(
+        "--allow-slideshow",
+        action="store_true",
+        help="Allow multi-shot storyboards with only 1 unique photo per shot (otherwise rejected to enforce real multi-frame stop-motion).",
     )
 
     p_gl = sub.add_parser("render-webgl", help="Generate offline zero-dep 60fps WebGL2 3D HTML guide from a .3mf.")
@@ -2735,6 +2784,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 caption_bar=not bool(args.no_caption_bar),
                 encoder=args.encoder,
                 base_dir=sp_path.parent,
+                allow_slideshow=bool(args.allow_slideshow),
             )
             print(json.dumps(res, indent=2))
             return 0 if res.get("verdict") == "OK" else 1

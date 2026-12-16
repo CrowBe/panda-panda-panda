@@ -1871,6 +1871,31 @@ def test_guide_build_stopmotion_validation_and_missing_ffmpeg(
     spec_file.write_text(json.dumps(good_spec), encoding="utf-8")
     assert bambu_guide.main(["build-stopmotion", "--spec", str(spec_file), "--output", str(tmp_path / "out.mp4")]) == 1
 
+    # Multi-shot 1-frame-per-shot slideshow (even with duplicated paths) is blocked by default,
+    # allowed only when allow_slideshow=True / --allow-slideshow is explicitly passed.
+    png2 = tmp_path / "f2.png"
+    bambu_cad_preview._write_rgb_png(png2, 64, 48, bytearray([140, 80, 30] * (64 * 48)))
+    slideshow_spec = {
+        "shots": [
+            {"id": "s1", "chapter": "1. Glue", "frames": [{"path": str(png), "hold_frames": 24}, {"path": str(png), "hold_frames": 24}]},
+            {"id": "s2", "chapter": "2. Seat", "frames": [{"path": str(png2), "hold_frames": 24}]},
+        ]
+    }
+    with pytest.raises(ValueError, match="1 unique photo per shot"):
+        bambu_guide.build_stopmotion(slideshow_spec, tmp_path / "slide.mp4")
+    slide_file = tmp_path / "slide.json"
+    slide_file.write_text(json.dumps(slideshow_spec), encoding="utf-8")
+    assert bambu_guide.main(["build-stopmotion", "--spec", str(slide_file), "--output", str(tmp_path / "slide.mp4")]) == 2
+    # Explicit override passes validation (hits FALLBACK_WEBGL here since ffmpeg is mocked out)
+    res_slide = bambu_guide.build_stopmotion(slideshow_spec, tmp_path / "slide.mp4", allow_slideshow=True)
+    assert res_slide["verdict"] == "FALLBACK_WEBGL"
+    assert (
+        bambu_guide.main(
+            ["build-stopmotion", "--spec", str(slide_file), "--output", str(tmp_path / "slide.mp4"), "--allow-slideshow"]
+        )
+        == 1
+    )
+
 
 def test_guide_build_stopmotion_encoders_mixed_dims_and_ffprobe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1972,6 +1997,33 @@ def test_guide_build_stopmotion_encoders_mixed_dims_and_ffprobe(
     assert res_ff["degraded"] == ["slider_zoom", "caption_bar"]
     assert res_ff["frame_count"] == expected_frames
     assert res_ff["unique_photos"] == 4
+    assert res_ff["motion_density"] == {
+        "total_shots": 2,
+        "multi_frame_shots": 2,
+        "unique_photos": 4,
+        "avg_photos_per_shot": 2.0,
+    }
+    assert any("Low stop-motion frame density" in w for w in res_ff.get("warnings") or [])
+
+    # Opening action shot (e.g. pause_insert before parts_flatlay) MUST warn when <3 unique photos,
+    # while parts_flatlay itself is exempt by kind/id regardless of position.
+    pause_first_spec = {
+        "fps": 24,
+        "width": 320,
+        "shots": [
+            {"id": "pause_insert_1", "kind": "pause_insert", "chapter": "Pause Insert", "frames": [{"path": f_land.name, "hold_frames": 6}]},
+            {"id": "parts_flatlay", "kind": "flatlay", "chapter": "Parts", "frames": [{"path": f_port.name, "hold_frames": 6}]},
+            {"id": "step_1_glue_sweep", "kind": "glue_sweep", "chapter": "1A Glue", "frames": [{"path": f_land.name, "hold_frames": 4}, {"path": f_port.name, "hold_frames": 4}, {"path": f_odd.name, "hold_frames": 4}]},
+            {"id": "step_1_piece_drop", "kind": "piece_drop", "chapter": "1B Drop", "frames": [{"path": f_land.name, "hold_frames": 4}, {"path": f_port.name, "hold_frames": 4}, {"path": f_jpg.name, "hold_frames": 4}]},
+        ],
+    }
+    res_pause = bambu_guide.build_stopmotion(
+        pause_first_spec, tmp_path / "pause_first.mp4", encoder="ffmpeg", base_dir=tmp_path
+    )
+    assert res_pause["verdict"] == "OK"
+    pause_warns = " ".join(res_pause.get("warnings") or [])
+    assert "Pause Insert" in pause_warns
+    assert "Parts" not in pause_warns
     assert res_ff["width"] == 320
     assert res_ff["height"] == 200
     assert res_ff["chapters"][0]["frame"] == 0

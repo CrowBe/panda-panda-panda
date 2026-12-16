@@ -150,6 +150,7 @@ Follow `references/troubleshooting.md` for AMS overloads (`0700-8006`/`8007`/`80
      - Per glued assembly step: `glue_sweep` (4-6 locked frames showing dots appearing progressively) + `piece_drop` (4-5 locked frames: high entry, mid drop, 8 mm hover, 3 mm kiss, seated 20 s press)
      - Physical `hand_transition` frames between tabletop orientations (lifting/tilting/standing upright)
      - Any `flexi_loosen` shots plus `finished_hero`
+     - Never ship a 1-frame-per-step slideshow with Ken Burns zoom for multi-part assembly guides: chain 4-6 pixel-locked image-to-image frames per action shot so the workbench and camera stay frozen while hands apply glue dots, lower parts, press magnets, and seat joints. `bambu_guide.py build-stopmotion` rejects multi-shot all-single-frame slideshows by default unless `--allow-slideshow` is explicitly passed, and warns when action shots drop below 3 unique frames.
      - Keep parallel image-generation batches to 4-6 calls per wave to avoid transient API capacity spikes.
    - Compile the storyboard JSON into a 24fps H.264 MP4 (and optional companion GIF for sharing/READMEs):
      ```bash
