@@ -432,7 +432,10 @@
     "0.4",
     "0.4"
   ],
-  "extruder_nozzle_slot": [],
+  "extruder_nozzle_slot": [
+    "0",
+    "1"
+  ],
   "extruder_nozzle_stats": [],
   "extruder_nozzle_volume_type": [
     "Standard",

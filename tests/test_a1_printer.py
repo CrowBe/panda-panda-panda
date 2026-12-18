@@ -64,7 +64,7 @@ def test_a1_registry_lookup() -> None:
     assert bambu_printers.get_printer("Bambu Lab A1") is a1
     assert bambu_printers.printer_from_model("Bambu Lab A1 0.4 nozzle") is a1
     assert bambu_printers.printer_from_model("Bambu Lab A1 mini") is None  # different machine
-    assert not a1.is_multi_nozzle and a1.max_filaments == 4
+    assert not a1.is_multi_nozzle and a1.max_ams_filaments == 4 and a1.max_filaments == 5
     assert bambu_printers.reach(a1) == {"x_min": 0.0, "x_max": 256.0, "y_min": 0.0, "y_max": 256.0, "z_max": 256.0}
     assert bambu_printers.template_path(a1).is_file()
     # P2S presets map onto the A1 preset with the same layer height.

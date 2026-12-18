@@ -1362,6 +1362,10 @@ def render_webgl_guide(
                 by_slot.setdefault(slot, []).append(face)
 
             for slot, slot_faces in sorted(by_slot.items()):
+                if slot_hexes and not 1 <= slot <= len(palette):
+                    raise ValueError(
+                        f"Object {obj_name!r} references filament slot {slot}, outside project filament_colour count ({len(palette)})."
+                    )
                 col = palette[(slot - 1) % len(palette)]
                 parts_out.extend(_pack_slot_chunks(verts, slot_faces, cx, cy, zmin, quant_scale, col))
 

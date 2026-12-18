@@ -45,6 +45,10 @@ MATERIAL_SHRINK_FACTOR: Dict[str, float] = {
     "asa": 5.0,
     "pc": 8.0,
     "pp": 8.0,
+    "tpu": 1.0,
+    "tpu-ams": 1.0,
+    "pps-cf": 1.8,
+    "ppa-cf": 2.0,
 }
 
 RULE_LABELS: Dict[str, str] = {
@@ -519,11 +523,18 @@ def _check_connected_solids(
     ]
 
 
+def printer_nozzle_volumes(
+    printer: bambu_printers.PrinterProfile,
+) -> List[Tuple[float, float, float]]:
+    """Return each physical nozzle's printable envelope (x_span, bed_y, max_z)."""
+    return [(n.x_range[1] - n.x_range[0], printer.bed_mm[1], n.max_z) for n in printer.nozzles]
+
+
 def printer_build_volumes(
     printer: bambu_printers.PrinterProfile,
 ) -> Tuple[Tuple[float, float, float], Optional[Tuple[float, float, float]]]:
     """Return (largest volume one nozzle can print, volume every nozzle can reach or None if single-nozzle)."""
-    volumes = [(n.x_range[1] - n.x_range[0], printer.bed_mm[1], n.max_z) for n in printer.nozzles]
+    volumes = printer_nozzle_volumes(printer)
     largest = max(volumes, key=lambda v: (v[0] * v[1] * v[2]))
     if not printer.is_multi_nozzle:
         return largest, None
@@ -543,15 +554,18 @@ def _check_build_volume(
     bed_mm: Tuple[float, float, float],
     object_name: str,
     shared_mm: Optional[Tuple[float, float, float]] = None,
+    nozzle_volumes: Optional[Sequence[Tuple[float, float, float]]] = None,
 ) -> List[Finding]:
     """Check whether object extents fit inside the configured build volume (allowing 90-deg XY rotation).
 
-    On multi-nozzle printers `shared_mm` is the smaller volume all nozzles can reach; a part that only
-    fits `bed_mm` can still print, but from a single nozzle.
+    On multi-nozzle printers `nozzle_volumes` lists each physical nozzle's envelope independently so a tall
+    narrow part (e.g. 20x20x322mm on H2C right nozzle) passes while a part exceeding every single nozzle
+    fails. `shared_mm` is the smaller volume every nozzle can reach.
     """
     sx, sy, sz = float(size_mm[0]), float(size_mm[1]), float(size_mm[2])
     bx, by, bz = bed_mm
-    if _fits_volume(size_mm, bed_mm):
+    candidates = list(nozzle_volumes) if nozzle_volumes else [bed_mm]
+    if any(_fits_volume(size_mm, vol) for vol in candidates):
         if shared_mm is None or _fits_volume(size_mm, shared_mm):
             return []
         return [
@@ -1531,13 +1545,18 @@ def _load_scene(path: Path, apply_build_transform: bool = True) -> Dict[str, Any
             if len(tri_colors) != len(faces):
                 raise ValueError(f"tri_colors length ({len(tri_colors)}) does not match faces length ({len(faces)})")
             slots: List[int] = []
+            max_slot = max(bambu_printers.SLOT_TO_PAINT_CODE)
             for c in tri_colors:
                 slot = int(c) + 1
-                if slot not in DEFAULT_SLOT_RGB:
-                    raise ValueError(f"Invalid 0-based tri_colors index {c!r}; expected 0..{max(DEFAULT_SLOT_RGB) - 1}")
+                if slot not in bambu_printers.SLOT_TO_PAINT_CODE:
+                    raise ValueError(f"Invalid 0-based tri_colors index {c!r}; expected 0..{max_slot - 1}")
                 slots.append(slot)
         else:
             slots = [1] * len(faces)
+        palette = dict(DEFAULT_SLOT_RGB)
+        for s in set(slots):
+            if s not in palette:
+                palette[s] = DEFAULT_SLOT_RGB[((s - 1) % len(DEFAULT_SLOT_RGB)) + 1]
         return {
             "objects": [
                 {
@@ -1554,7 +1573,7 @@ def _load_scene(path: Path, apply_build_transform: bool = True) -> Dict[str, Any
                     ],
                 }
             ],
-            "palette": dict(DEFAULT_SLOT_RGB),
+            "palette": palette,
             "has_paint_color": tri_colors is not None,
             "extruders_used": sorted(set(slots)),
             "unresolved_refs": [],
@@ -2084,6 +2103,19 @@ def _printer_from_3mf(path: Path) -> Optional[bambu_printers.PrinterProfile]:
         return None
 
 
+def _nozzle_from_3mf(path: Path) -> Optional[float]:
+    """Read the declared nozzle diameter (mm) directly from a .3mf's project_settings.config, independent of --printer."""
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            if "Metadata/project_settings.config" not in zf.namelist():
+                return None
+            proj = json.loads(zf.read("Metadata/project_settings.config"))
+            size = bambu_printers.project_nozzle(proj)
+            return float(size) if size is not None else None
+    except (zipfile.BadZipFile, ValueError, UnicodeDecodeError):
+        return None
+
+
 def _parse_bed_arg(bed_str: Optional[str]) -> Optional[Tuple[float, float, float]]:
     if bed_str is None:
         return None
@@ -2137,7 +2169,7 @@ def inspect_cad(
     out_png: Optional[Path] = None,
     receipt_path: Optional[Path] = None,
     material: str = "pla",
-    nozzle_mm: float = DEFAULT_NOZZLE_MM,
+    nozzle_mm: Optional[float] = None,
     min_wall_mm: Optional[float] = None,
     overhang_limit_deg: float = DEFAULT_OVERHANG_LIMIT_DEG,
     bed_mm: Optional[Tuple[float, float, float]] = None,
@@ -2158,11 +2190,17 @@ def inspect_cad(
     if printer_profile is None:
         printer_profile = bambu_printers.resolve_printer()
     shared_mm: Optional[Tuple[float, float, float]] = None
+    nozzle_volumes: Optional[List[Tuple[float, float, float]]] = None
     if bed_mm is None:
         bed_mm, shared_mm = printer_build_volumes(printer_profile)
+        nozzle_volumes = printer_nozzle_volumes(printer_profile)
 
     hw_max_height_mm, hw_specs = _resolve_hardware_height_cap(hardware)
 
+    # Nozzle: explicit, then the size a packed .3mf was set up for (even if --printer was passed), then 0.4 mm.
+    if nozzle_mm is None:
+        plate_nozzle = _nozzle_from_3mf(input_path) if input_path.suffix.lower() == ".3mf" else None
+        nozzle_mm = plate_nozzle if plate_nozzle is not None else DEFAULT_NOZZLE_MM
     resolved_min_wall = float(min_wall_mm) if min_wall_mm is not None else round(2.5 * float(nozzle_mm), 3)
     parsed_cut = _parse_cut_spec(cut)
     accepted_map: Dict[str, int] = dict(accepted or {})
@@ -2329,7 +2367,9 @@ def inspect_cad(
         multi_part = len(obj["parts"]) > 1
 
         raw_findings.extend(_check_connected_solids(merged_verts, merged_faces, obj_name, multi_part=multi_part))
-        raw_findings.extend(_check_build_volume(size, bed_mm, obj_name, shared_mm=shared_mm))
+        raw_findings.extend(
+            _check_build_volume(size, bed_mm, obj_name, shared_mm=shared_mm, nozzle_volumes=nozzle_volumes)
+        )
         if not floating:
             raw_findings.extend(_check_floating_regions(merged_verts, merged_faces, omin[2], z_tolerance_mm, obj_name))
         raw_findings.extend(
@@ -3436,7 +3476,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ins.add_argument("--min-character-height", type=float, default=DEFAULT_MIN_CHARACTER_HEIGHT_MM, help="Minimum height in mm for detailed-character profile (default 70.0).")
     p_ins.add_argument("--z-tolerance", type=float, default=DEFAULT_Z_CONTACT_TOLERANCE_MM, help="Maximum allowed z_min above 0mm before flagging floating geometry (default 0.25).")
     p_ins.add_argument("--material", choices=tuple(MATERIAL_SHRINK_FACTOR.keys()), default="pla", help="Filament material for warp-risk scaling (default pla).")
-    p_ins.add_argument("--nozzle", type=float, default=DEFAULT_NOZZLE_MM, help="Nozzle diameter in mm; derives default min_wall = 2.5x nozzle (default 0.4).")
+    p_ins.add_argument("--nozzle", type=float, default=None, help="Nozzle diameter in mm; derives default min_wall = 2.5x nozzle (default: the packed .3mf's nozzle, else 0.4).")
     p_ins.add_argument("--min-wall", type=float, default=None, help="Explicit minimum wall thickness in mm (overrides 2.5x nozzle).")
     p_ins.add_argument("--overhang-limit", type=float, default=DEFAULT_OVERHANG_LIMIT_DEG, help="Max unsupported overhang angle from vertical in degrees (default 45.0).")
     p_ins.add_argument("--printer", choices=sorted(bambu_printers.PRINTERS), default=None, help="Printer whose build volume applies (default: read from the .3mf, then $PANDA_PRINTER, then p2s).")

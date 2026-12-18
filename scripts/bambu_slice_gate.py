@@ -654,6 +654,15 @@ def run_slice_gate(
             required_g = reconciled_grams.grams
             packed_printer, packed_nozzles = bambu_preflight.plate_nozzle_info(input_path, plate_index=resolved_plate)
             sliced_printer, sliced_nozzles = bambu_preflight.plate_nozzle_info(exported_3mf, plate_index=resolved_plate)
+            if packed_printer and sliced_printer and packed_printer != sliced_printer:
+                blockers.append(
+                    f"Packed plate targets {packed_printer} but sliced archive targets {sliced_printer}."
+                )
+            for slot in sorted(set(required_g) & set(packed_nozzles) & set(sliced_nozzles)):
+                if int(packed_nozzles[slot]) != int(sliced_nozzles[slot]):
+                    blockers.append(
+                        f"Filament {slot} was packed for nozzle {packed_nozzles[slot]} but sliced for nozzle {sliced_nozzles[slot]}."
+                    )
             status = bambu_preflight.fetch_status(
                 printer=sliced_printer or packed_printer,
                 cli_override=bambu_cli,

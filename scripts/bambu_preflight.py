@@ -59,16 +59,52 @@ def _tray_ready(
     A1s with an AMS lite were observed reporting state=3 (or no state at all) for seated non-RFID spools that had
     been assigned a material, so state alone cannot tell an assigned spool from an unassigned one there. Bambu Studio
     likewise treats a tray as ready once it has a color and a material type, without consulting `state`
-    (DevAmsTray::is_tray_info_ready). The fallback is limited to AMS lite units, excludes dropout states (9/25),
-    and requires both presence and valid color so emptied or unassigned trays never pass.
+    (DevAmsTray::is_tray_info_ready). The fallback is limited to AMS lite units and external spools (which report no
+    tray state at all), excludes dropout states (9/25), and requires both presence and valid color so emptied or
+    unassigned trays never pass.
     """
     if present is False:
         return False
+    if ams_type == EXTERNAL_SPOOL_TYPE:
+        return bool(present and tray_type and has_color and state not in DROPOUT_TRAY_STATES)
     if state in ACTIVE_TRAY_STATES:
         return True
     if state in DROPOUT_TRAY_STATES:
         return False
     return ams_type == "ams_lite" and bool(present and tray_type and has_color)
+
+
+# External spools (Bambu Studio DevDefs.h): the printer reports them in `vir_slot` (dual nozzle) or `vt_tray`
+# (single nozzle). Id 255 (VIRTUAL_TRAY_MAIN_ID) feeds device extruder 0, the right nozzle on the H2 family;
+# 254 (VIRTUAL_TRAY_DEPUTY_ID) feeds device extruder 1, the left nozzle. Bambu Studio labels them Ext-R / Ext-L.
+EXTERNAL_SPOOL_TYPE = "external"
+EXTERNAL_SPOOL_IDS = {254: 1, 255: 0}  # vir_slot id -> device extruder
+
+
+def _external_spools(raw: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """External spool reports from `printer status` (under `ams`) or a raw MQTT report, ordered left, right."""
+    ams_outer = raw.get("ams") if isinstance(raw.get("ams"), dict) else {}
+    ams_mid = ams_outer.get("ams") if isinstance(ams_outer.get("ams"), dict) else {}
+    found: Dict[int, Dict[str, Any]] = {}
+    sources: Tuple[Mapping[str, Any], ...] = (ams_outer, ams_mid, raw)
+    for source in sources:
+        vir = source.get("vir_slot")
+        if isinstance(vir, list):
+            for entry in vir:
+                if isinstance(entry, dict):
+                    vid = _safe_int(entry.get("id"), -1)
+                    if vid in EXTERNAL_SPOOL_IDS:
+                        found.setdefault(vid, entry | {"_vir_id": vid, "_source": "vir_slot"})
+    if not found:
+        for source in sources:
+            vt = source.get("vt_tray")
+            if isinstance(vt, dict):
+                # Single-nozzle printers report one external spool; Bambu Studio files it as the main (255) spool.
+                found.setdefault(255, vt | {"_vir_id": 255, "_source": "vt_tray"})
+                break
+    return [found[vid] for vid in sorted(found)]
+
+
 DEFAULT_SPOOL_WEIGHT_G = 1000.0
 # AMS unit `info` bitfield (hex string): bits 0-3 = unit type, bits 8-11 = extruder the unit feeds (0xE = none).
 AMS_TYPE_NAMES = {1: "ams", 2: "ams_lite", 3: "ams_2_pro", 4: "ams_ht"}
@@ -187,10 +223,16 @@ def normalize_printer_status(raw: Dict[str, Any], printer: Optional[str] = None)
     Slots are numbered across every AMS unit (unit A = 1-4, unit B = 5-8, ...; single-slot AMS HT units
     follow the four-slot units). On multi-nozzle printers each slot also reports the nozzle its unit feeds.
     """
-    ams_outer = raw.get("ams") or {}
-    ams_mid = ams_outer.get("ams") if isinstance(ams_outer, dict) else {}
-    ams_units = ams_mid.get("ams") if isinstance(ams_mid, dict) else []
-    if not isinstance(ams_units, list):
+    ams_outer = raw.get("ams") if isinstance(raw.get("ams"), dict) else {}
+    # Support both `bambu-pp-cli` nested shape (ams.ams.ams) and raw MQTT shape (ams.ams list directly).
+    if isinstance(ams_outer.get("ams"), dict):
+        ams_mid: Mapping[str, Any] = ams_outer["ams"]
+        ams_units = ams_mid.get("ams") if isinstance(ams_mid.get("ams"), list) else []
+    elif isinstance(ams_outer.get("ams"), list):
+        ams_mid = ams_outer
+        ams_units = ams_outer["ams"]
+    else:
+        ams_mid = {}
         ams_units = []
 
     printer_raw = raw.get("printer") or {}
@@ -326,6 +368,73 @@ def normalize_printer_status(raw: Dict[str, Any], printer: Optional[str] = None)
                 "extruder": nozzle.extruder if nozzle else None,
             }
         )
+
+    # External spools take the slot numbers after every AMS and AMS HT slot, left (Ext-L) before right (Ext-R).
+    next_slot = max([s["slot"] for s in slots] + [ht_first_slot - 1 + len(ht_units)]) + 1
+    for spool in _external_spools(raw):
+        vid = spool["_vir_id"]
+        is_dual_ext = (profile is not None and profile.is_multi_nozzle) or spool.get("_source") == "vir_slot"
+        nozzle = None
+        if profile is not None:
+            nozzle = (
+                bambu_printers.nozzle_for_device_id(profile, EXTERNAL_SPOOL_IDS[vid])
+                if profile.is_multi_nozzle
+                else profile.nozzles[0]
+            )
+        label = ("Ext-L" if vid == 254 else "Ext-R") if is_dual_ext else "Ext"
+        tray_type = str(spool.get("tray_type") or "").strip()
+        has_color = _has_valid_tray_color(spool.get("tray_color"))
+        present = bool(tray_type)
+        state = _safe_int(spool.get("state"), 0)
+        remain_pct = _safe_int(spool.get("remain"), -1)
+        raw_weight_val = spool.get("tray_weight")
+        has_raw_weight = "tray_weight" in spool and raw_weight_val not in (None, "")
+        weight_g = _safe_float(raw_weight_val, DEFAULT_SPOOL_WEIGHT_G)
+        # External holders do not weigh spools automatically; missing or <= 0 tray_weight leaves remaining grams unknown.
+        weight_unknown = (not has_raw_weight) or (weight_g <= 0)
+        if weight_g <= 0:
+            weight_g = DEFAULT_SPOOL_WEIGHT_G
+        remain_unknown = remain_pct < 0 or weight_unknown
+        rfid_tag_uid = _clean_rfid_id(spool.get("tag_uid"))
+        ready = _tray_ready(state, tray_type, present, EXTERNAL_SPOOL_TYPE, has_color=has_color)
+        needs_manual_assignment = bool(present and not ready)
+        rfid_verified = bool(present and ready and rfid_tag_uid)
+        if not present:
+            slot_assignment_source = "empty"
+        elif needs_manual_assignment:
+            slot_assignment_source = "unassigned"
+        elif rfid_verified:
+            slot_assignment_source = "rfid"
+        else:
+            slot_assignment_source = "manual"
+        slots.append(
+            {
+                "slot": next_slot,
+                "label": label,
+                "ams_id": vid,
+                "tray_id": 0,
+                "ams_type": EXTERNAL_SPOOL_TYPE,
+                "nozzle": nozzle.label if nozzle else None,
+                "extruder": nozzle.extruder if nozzle else None,
+                "hex": _normalize_hex_color(spool.get("tray_color")) if has_color else "",
+                "type": tray_type,
+                "sub_brand": str(spool.get("tray_sub_brands") or "").strip(),
+                "state": state,
+                "present": present,
+                "rfid_verified": rfid_verified,
+                "rfid_read_done": None,
+                "rfid_tag_uid": rfid_tag_uid,
+                "rfid_uuid": None,
+                "tray_id_name": None,
+                "slot_assignment_source": slot_assignment_source,
+                "needs_manual_assignment": needs_manual_assignment,
+                "remain_pct": remain_pct,
+                "tray_weight_g": round(weight_g, 1),
+                "remain_grams": None if remain_unknown else round(weight_g * float(remain_pct) / 100.0, 1),
+                "remain_unknown": remain_unknown,
+            }
+        )
+        next_slot += 1
 
     job = raw.get("job") or {}
     temps = raw.get("temperatures") or {}
@@ -965,7 +1074,21 @@ def evaluate_runway(
     warnings: List[str] = []
 
     device = status.get("printer") or {}
-    profile = bambu_printers.printer_from_model(printer or device.get("profile") or device.get("model"))
+    model_profile = bambu_printers.printer_from_model(device.get("model"))
+    status_profile = bambu_printers.printer_from_model(device.get("profile"))
+    live_profile = model_profile or status_profile
+    plate_profile = bambu_printers.printer_from_model(printer) if printer else None
+    if plate_profile is not None:
+        mismatched = next(
+            (p for p in (model_profile, status_profile) if p is not None and p.key != plate_profile.key),
+            None,
+        )
+        if mismatched is not None:
+            blockers.append(
+                f"Plate targets {plate_profile.name} but live AMS status is from {mismatched.name}; "
+                f"repack/slice for {mismatched.key} or verify the target printer."
+            )
+    profile = plate_profile or live_profile
     if profile and profile.is_multi_nozzle:
         missing = sorted(set(required_grams) - set(filament_nozzles or {}))
         if missing:

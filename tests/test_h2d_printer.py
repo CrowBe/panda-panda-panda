@@ -147,8 +147,10 @@ def test_parse_filament_nozzles_forms_and_errors() -> None:
     assert bambu_printers.parse_filament_nozzles(None, h2d) == {}
     with pytest.raises(ValueError, match="Unknown nozzle"):
         bambu_printers.parse_filament_nozzles("1:middle", h2d)
-    with pytest.raises(ValueError, match="outside 1-8"):
-        bambu_printers.parse_filament_nozzles("9:left", h2d)
+    assert bambu_printers.parse_filament_nozzles("9:left", h2d) == {9: LEFT}  # third AMS / AMS HT slots
+    assert bambu_printers.parse_filament_nozzles("25:left,26:right", h2d) == {25: LEFT, 26: RIGHT}  # external slots
+    with pytest.raises(ValueError, match="outside 1-26"):
+        bambu_printers.parse_filament_nozzles("27:left", h2d)
     with pytest.raises(ValueError, match="Mixed filament nozzle syntax"):
         bambu_printers.parse_filament_nozzles("1:left,right", h2d)
 
@@ -298,8 +300,11 @@ def test_h2d_pack_rejects_unknown_nozzles_and_mismatched_inputs(tmp_path: Path) 
         bambu_3mf_pack.pack_from_manifest(_manifest(tmp_path, [1]), tmp_path / "c.3mf", printer="p2s", ams_status=h2d_status)
     with pytest.raises(ValueError, match="only applies to multi-nozzle printers"):
         bambu_3mf_pack.pack_from_manifest(_manifest(tmp_path, [1]), tmp_path / "d.3mf", filament_nozzles="1:R")
-    with pytest.raises(ValueError, match=r"filament slot\(s\) \[5\] but the Bambu Lab P2S template defines 4"):
-        bambu_3mf_pack.pack_from_manifest(_manifest(tmp_path, [1, 5]), tmp_path / "e.3mf")
+    with pytest.raises(
+        ValueError,
+        match=r"Filament slot 22 is past what Bambu Lab P2S can feed: 4 AMS 2 Pro x 4 \+ 4 AMS HT \+ 1 external = 21",
+    ):
+        bambu_3mf_pack.pack_from_manifest(_manifest(tmp_path, [1, 22]), tmp_path / "e.3mf")
     with pytest.raises(ValueError, match="Template is a Bambu Lab P2S project"):
         bambu_3mf_pack.pack_from_manifest(
             _manifest(tmp_path, [1]),

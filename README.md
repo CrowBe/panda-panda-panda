@@ -18,7 +18,7 @@ Here is a real example we one-shotted using this skill: a 4-spool HueForge ("oil
   <img src="assets/boop-clicker-demo.gif" alt="One-shotted Miso Boop for Good Luck 3D-printed clicker plaque demo" width="360" />
 </p>
 
-Built on a Bambu Lab P2S + AMS 2 Pro (`0.4 mm` nozzle), with printer profiles for the dual-nozzle Bambu Lab H2D and the Bambu Lab A1 + AMS lite (see [Printer support](#printer-support)). All core scripts under `scripts/` run on Python 3.9+ stdlib with zero pip dependencies.
+Built on a Bambu Lab P2S + AMS 2 Pro (`0.4 mm` nozzle), with printer profiles for the dual-nozzle Bambu Lab H2D, the Vortek hotend-changing Bambu Lab H2C, and the Bambu Lab A1 + AMS lite (see [Printer support](#printer-support)). All core scripts under `scripts/` run on Python 3.9+ stdlib with zero pip dependencies.
 
 ## How the pipeline works
 
@@ -163,7 +163,7 @@ python3 scripts/bambu_spools.py log-usage --from-3mf out/slice/plate.gcode.3mf -
 
 | Dependency | Purpose | Where to get it |
 |---|---|---|
-| Bambu Lab Printer + AMS | Tested on Bambu Lab P2S + AMS 2 Pro (`0.4 mm` nozzle); H2D (`--printer h2d`) and A1 (`--printer a1`) profiles included; adaptable to X1 and P1 | [bambulab.com](https://bambulab.com) |
+| Bambu Lab Printer + AMS | Tested on Bambu Lab P2S + AMS 2 Pro (`0.4 mm` nozzle); H2D, H2C and A1 profiles included (`--printer h2d`, `--printer h2c`, `--printer a1`); adaptable to X1 and P1 | [bambulab.com](https://bambulab.com) |
 | Bambu CLI (from Printing Press) | Local LAN MQTT/FTPS printer telemetry, live AMS slot colors and grams, and runway checks | [mvanhorn/printing-press-library](https://github.com/mvanhorn/printing-press-library) (`bambu` / `bambu-pp-cli`) |
 | Bambu Studio | Desktop slicer and headless CLI (`--slice 0 --export-3mf`) | [bambulab.com/en/download/studio](https://bambulab.com/en/download/studio) |
 | Python 3.9+ | Runs all core scripts (`scripts/bambu_*.py`) with zero pip dependencies | System Python or Homebrew |
@@ -244,11 +244,14 @@ python3 scripts/bambu_slice_gate.py slice \
 
 The scripts default to the P2S. Pick another printer with `--printer`, a `"printer"` key in the plate manifest, or `export PANDA_PRINTER=h2d`. `python3 scripts/bambu_printers.py` lists each profile's plate size, nozzle reach, and presets.
 
-| Printer | Key | Plate | Nozzles | Filament slots | Status |
-|---|---|---|---|---|---|
-| Bambu Lab P2S | `p2s` (default) | `256 x 256 x 256 mm` | 1 | 4 | Print-tested |
-| Bambu Lab H2D | `h2d` | `350 x 320 x 325 mm` | 2 | 8 (two AMS units) | Unit-tested; not yet verified on a physical H2D |
-| Bambu Lab A1 | `a1` | `256 x 256 x 256 mm` | 1 | 4 (AMS lite) | Unit-tested; CLI-sliced zero-warning and runway-checked against a live A1 (hand-assigned non-RFID spools) |
+| Printer | Key | Plate | Nozzles | Nozzle sizes | AMS slots | Status |
+|---|---|---|---|---|---|---|
+| Bambu Lab P2S | `p2s` (default) | `256 x 256 x 256 mm` | 1 | 0.4 | up to 20 (4 AMS 2 Pro + 4 AMS HT) + 1 external | Print-tested |
+| Bambu Lab H2D | `h2d` | `350 x 320 x 325 mm` | 2 | 0.4 | up to 24 (4 AMS 2 Pro + 8 AMS HT) + 2 external | Unit-tested and sliced with the Bambu Studio 2.9.2.62 CLI; not yet printed on a physical H2D |
+| Bambu Lab A1 | `a1` | `256 x 256 x 256 mm` | 1 | 0.4 | 4 (one AMS lite) + 1 external | Unit-tested; CLI-sliced zero-warning and runway-checked against a live A1 (hand-assigned non-RFID spools) |
+| Bambu Lab H2C | `h2c` | `330 x 320 x 325 mm` | 2 (right nozzle swaps between up to 6 Vortek hotends) | 0.2, 0.4, 0.6, 0.8 | up to 24 (4 AMS 2 Pro + 8 AMS HT) + 2 external | Unit-tested and sliced with the Bambu Studio 2.9.2.62 CLI (Linux and macOS); printed on a real H2C (2 x AMS 2 Pro on the right, external spool on the left, mixed Vortek rack) |
+
+**Several AMS units and external spools.** Slots are numbered across units in the order the printer reports them: four-slot units first (`A1-A4` = 1-4, `B1-B4` = 5-8, ...), then each AMS HT (`HT-A`, `HT-B`, ...), then external spools (`Ext-L`/`Ext-R` on dual-nozzle, `Ext` on single-nozzle). The firmware letters units by the order of the data-cable chain, not where they sit, so read the slots from `bambu_preflight.py status` rather than assuming. The bundled templates define 4 (P2S/A1) or 8 (H2D/H2C) filaments; `pack` adds rows for higher slots automatically (up to 5 on A1, 21 on P2S, 26 on H2D/H2C), copying filament 1's settings and taking loaded colors from `--ams-status` on both single-nozzle and multi-nozzle printers. With many filaments Bambu Studio grows the prime tower (about 19 mm x the square root of the filament count, larger for thin layers), so `pack` moves the tower back onto the plate when needed and `audit` checks parts against the larger footprint.
 
 ### Bambu Lab A1 (AMS lite)
 
@@ -282,6 +285,22 @@ python3 scripts/bambu_3mf_pack.py audit --input out/plate.3mf
 - H2D presets (`0.08mm Extra Fine @BBL H2D` for HueForge, `0.24mm Standard @BBL H2D` otherwise) are applied with their official speeds. Manifests that name a P2S preset are mapped to the H2D preset at the same layer height.
 
 The H2D project template (`data/bambu_h2d_project_settings_template.json`) is generated from Bambu Studio's official H2D machine, process, and filament presets by `tools/build_printer_template.py`.
+
+### Bambu Lab H2C (dual nozzle + Vortek hotend changer)
+
+The H2C is an H2D chassis whose right nozzle swaps between up to six induction-heated Vortek hotends. Everything in the H2D section applies (`export PANDA_PRINTER=h2c`, the printer also announces itself as `O1C2` on the LAN), with these differences:
+
+- The hotend rack takes 20 mm of plate: `330 x 320 mm`. The right nozzle reaches X `25-330 mm` (`325 mm` tall), the left nozzle X `0-325 mm` (`320 mm` tall). Two-nozzle plates still stay within X `25-325 mm`.
+- H2C presets: `0.08mm High Quality @BBL H2C` for HueForge, `0.24mm Standard @BBL H2C` otherwise. P2S and H2D presets in a manifest map to the H2C preset at the same layer height.
+- `pack` refuses filament types Bambu Studio will not slice on a nozzle: TPU on the left nozzle, PPS-CF and PPA-CF on the right (Vortek) nozzle. It reads each slot's type from `--ams-status`, or uses `--material` otherwise. Bambu's manual also recommends the left hotend for PET-CF; Bambu Studio does not enforce that, so `pack` does not either.
+- Other hotend sizes: `pack --nozzle 0.2|0.6|0.8` (or `"nozzle"` in the manifest, or `$PANDA_NOZZLE`) uses that size's official presets and template. Bambu Studio cannot mix diameters in one print, so every hotend the plate uses must be that size. HueForge needs 0.08 mm layers and runs on 0.2 or 0.4 only (the 0.6 and 0.8 mm nozzles start at 0.12 and 0.16 mm). `pack` refuses layer heights outside the nozzle's range, and `audit` reads the size from the plate.
+- Tell `pack` how many Vortek hotends you have installed with `--hotends N` (or `"hotends": N` in the manifest). Each right-nozzle filament then gets its own hotend and its swaps need almost no purge: a 4-color test plate on the right nozzle sliced to `13.8 g` and `71 min` with `--hotends 4`, against `45.8 g` and `109 min` without it. The default is one hotend, so a plate never counts on hotends you have not installed. `--hotends` also takes flow types: `--hotends 2+1hf` means two Standard and one High Flow hotend on the right nozzle. Bambu Studio then picks the hotend type each filament needs; a plain number means that many Standard hotends.
+
+- Ultimate combo layout (2 x AMS 2 Pro + 1 x AMS HT): Bambu recommends two AMS units on the right hotend and one on the left. With both AMS 2 Pros on the right (Vortek) nozzle and the HT on the left, `status` reports slots 1-8 on the right and slot 9 (`HT-A`) on the left. Pack with `--ams-status` and `--hotends N`: up to `N` right-side colors each get their own hotend, and when there are more colors than hotends Bambu Studio puts the two with the least purge between them on one hotend. A 9-color test plate in that layout sliced to `24 g` with 6 hotends, against `56 g` with 1.
+- External spools count too. `status` adds each external spool as a slot after the AMS and AMS HT slots: on the H2D and H2C `Ext-L` (left nozzle) then `Ext-R` (right nozzle), on single-nozzle printers one `Ext`. An external spool reports no remaining weight, so `--check-runway` returns `UNKNOWN_RUNWAY` for it: confirm by hand that it holds enough.
+- Not yet supported: the Filament Track Switch, which lets one AMS feed both nozzles (the printer then reports no fixed nozzle for that unit, and `pack` asks for `--filament-nozzles`).
+
+The H2C project templates (`data/bambu_h2c_project_settings_template.json`, plus `bambu_h2c_0.2_`, `_0.6_` and `_0.8_` variants) are generated the same way from the `Bambu Lab H2C <size> nozzle` presets in Bambu Studio `v02.09.02.62`.
 
 ## CAD inspection, fit testing, and local viewer
 
@@ -432,7 +451,9 @@ panda-panda-panda/
 ├── data/
 │   ├── bambu_p2s_project_settings_template.json
 │   ├── bambu_h2d_project_settings_template.json
-│   └── bambu_a1_project_settings_template.json
+│   ├── bambu_a1_project_settings_template.json
+│   ├── bambu_h2c_project_settings_template.json
+│   └── bambu_h2c_{0.2,0.6,0.8}_project_settings_template.json
 ├── scripts/                                    # Pure Python 3.9+ stdlib (zero pip deps)
 │   ├── bambu_preflight.py                      # doctor, live AMS status + missed-RFID decoding, runway
 │   ├── bambu_3mf_pack.py                       # .3mf packager (auto-brim, modes, pause-z), paint remapper, auditor
@@ -444,9 +465,10 @@ panda-panda-panda/
 │   ├── bambu_guide.py                          # post-print stop-motion MP4, studio GIF, & inline HTML assembly/disconnect guides
 │   ├── bambu_hardware.py                       # maker hardware catalog, local drawer inventory, CAD pocket specs, build suggester
 │   ├── bambu_spools.py                         # filament spool catalog, local shelf inventory, live AMS sync, minimum-swap planner
-│   └── bambu_printers.py                       # printer profiles (P2S, H2D, A1): plate, nozzle reach, presets, templates
+│   └── bambu_printers.py                       # printer profiles (P2S, H2D, H2C, A1): plate, nozzle reach, presets, templates
 ├── tools/
-│   └── build_printer_template.py               # maintainer tool: regenerate a printer template from Bambu Studio presets
+│   ├── build_printer_template.py               # maintainer tool: regenerate a printer template from Bambu Studio presets
+│   └── check_with_bambu_studio.py              # maintainer tool: pack test plates and slice them with a real Bambu Studio CLI
 ├── cad_lib/                                    # Optional composable manifold3d CAD primitives (requirements-cad.txt)
 │   ├── fasteners.py                            # sacrificial-bridge counterbores, hex nut pockets, roofed horizontal holes
 │   ├── hardware.py                             # press-fit/embedded magnets, wall keyholes, Cherry MX cutouts
@@ -472,6 +494,7 @@ panda-panda-panda/
     ├── test_bambu_spools.py
     ├── test_bambu_tools.py
     ├── test_cad_lib.py
+    ├── test_h2c_printer.py
     ├── test_h2d_printer.py
     └── test_repo_hygiene.py
 ```
@@ -483,6 +506,13 @@ python3 -m pytest -v
 ```
 
 All core script tests run offline using pure Python stdlib fixtures (no printer or Bambu Studio installation required). The `cad_lib/` test suite runs automatically when `manifold3d` and the optional CAD libraries from `requirements-cad.txt` are installed.
+
+To check the printer templates against a real Bambu Studio, `tools/check_with_bambu_studio.py` packs a set of test plates (P2S, A1, H2D, H2C, every H2C nozzle size, Vortek racks, several AMS units) and slices each one through `bambu_slice_gate.py`:
+
+```bash
+python3 tools/check_with_bambu_studio.py                                  # macOS Bambu Studio
+python3 tools/check_with_bambu_studio.py --bambu-studio /path/to/bambu-studio --only h2c
+```
 
 ## License
 

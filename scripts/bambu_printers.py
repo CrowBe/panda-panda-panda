@@ -4,14 +4,18 @@
 from __future__ import annotations
 
 import argparse
+from decimal import Decimal, InvalidOperation
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 
 DEFAULT_PRINTER_KEY = "p2s"
 PRINTER_ENV_VAR = "PANDA_PRINTER"
+NOZZLE_ENV_VAR = "PANDA_NOZZLE"
+DEFAULT_NOZZLE_MM = "0.4"
 # Extra block inside a bundled template holding per-preset setting deltas. Never written into a .3mf.
 PRESET_OVERRIDES_KEY = "_panda_preset_overrides"
 FILAMENT_MAP_MODE_AUTO = "Auto For Flush"
@@ -26,6 +30,8 @@ class Nozzle(NamedTuple):
     device_id: int  # extruder id the printer reports in each AMS unit's `info` bits
     x_range: Tuple[float, float]  # bed X span this nozzle can reach, in mm
     max_z: float  # printable height for this nozzle, in mm
+    hotend_slots: int = 1  # hotends this nozzle can swap between (Vortek rack on the H2C); 1 = fixed hotend
+    unprintable_materials: Tuple[str, ...] = ()  # filament types Bambu Studio refuses on this nozzle
 
 
 class PrinterProfile(NamedTuple):
@@ -37,13 +43,36 @@ class PrinterProfile(NamedTuple):
     bed_mm: Tuple[float, float, float]  # full plate X, Y and tallest Z
     nozzles: Tuple[Nozzle, ...]
     template_name: str  # file under data/
-    max_filaments: int  # filament count of the bundled template
+    template_filaments: int  # filament count of the bundled template; pack grows it to the slots a plate uses
     default_center: Tuple[float, float]  # default XY for a packed object
     prime_tower_defaults: Tuple[float, float, float]  # x, y, width fallback for the audit
+    nozzle_mm: str = DEFAULT_NOZZLE_MM  # nozzle diameter the presets and template are for
+    max_ams: int = 4  # four-slot AMS / AMS 2 Pro units the printer accepts
+    max_ams_ht: int = 4  # single-slot AMS HT units the printer accepts
+
+    @property
+    def max_ams_filaments(self) -> int:
+        """AMS slots the printer can feed: four per AMS / AMS 2 Pro plus one per AMS HT (A1 4, P2S 20, H2D/H2C 24)."""
+        return 4 * self.max_ams + self.max_ams_ht
+
+    @property
+    def external_spool_slots(self) -> int:
+        """External spool holders the printer supports (one per nozzle: 1 on single-nozzle, 2 on dual-nozzle)."""
+        return len(self.nozzles)
+
+    @property
+    def max_filaments(self) -> int:
+        """Total filament slots the printer can feed, including AMS units and external spool holders (A1 5, P2S 21, H2D/H2C 26)."""
+        return min(self.max_ams_filaments + self.external_spool_slots, MAX_PROJECT_FILAMENTS)
 
     @property
     def is_multi_nozzle(self) -> bool:
         return len(self.nozzles) > 1
+
+    @property
+    def label(self) -> str:
+        """Name with the nozzle size when it is not the stock 0.4 mm."""
+        return self.name if self.nozzle_mm == DEFAULT_NOZZLE_MM else f"{self.name} ({self.nozzle_mm} mm nozzle)"
 
     @property
     def bed_label(self) -> str:
@@ -85,6 +114,17 @@ _H2D_PRESETS = frozenset(
         "0.24mm Standard @BBL H2D",
     }
 )
+_H2C_PRESETS = frozenset(
+    {
+        "0.08mm High Quality @BBL H2C",
+        "0.12mm High Quality @BBL H2C",
+        "0.16mm High Quality @BBL H2C",
+        "0.16mm Standard @BBL H2C",
+        "0.20mm High Quality @BBL H2C",
+        "0.20mm Standard @BBL H2C",
+        "0.24mm Standard @BBL H2C",
+    }
+)
 
 PRINTERS: Dict[str, PrinterProfile] = {
     "p2s": PrinterProfile(
@@ -100,7 +140,7 @@ PRINTERS: Dict[str, PrinterProfile] = {
         bed_mm=(256.0, 256.0, 256.0),
         nozzles=(Nozzle(extruder=1, label="main", device_id=0, x_range=(0.0, 256.0), max_z=256.0),),
         template_name="bambu_p2s_project_settings_template.json",
-        max_filaments=4,
+        template_filaments=4,
         default_center=(128.0, 128.0),
         prime_tower_defaults=(164.864, 206.362, 35.0),
     ),
@@ -118,7 +158,9 @@ PRINTERS: Dict[str, PrinterProfile] = {
         bed_mm=(256.0, 256.0, 256.0),
         nozzles=(Nozzle(extruder=1, label="main", device_id=0, x_range=(0.0, 256.0), max_z=256.0),),
         template_name="bambu_a1_project_settings_template.json",
-        max_filaments=4,
+        template_filaments=4,
+        max_ams=1,  # one AMS lite; the A1 takes no AMS 2 Pro or AMS HT
+        max_ams_ht=0,
         default_center=(128.0, 128.0),
         prime_tower_defaults=(15.0, 206.362, 35.0),
     ),
@@ -140,10 +182,104 @@ PRINTERS: Dict[str, PrinterProfile] = {
             Nozzle(extruder=2, label="right", device_id=0, x_range=(25.0, 350.0), max_z=325.0),
         ),
         template_name="bambu_h2d_project_settings_template.json",
-        max_filaments=8,
+        template_filaments=8,
+        max_ams_ht=8,
         default_center=(105.0, 160.0),
         prime_tower_defaults=(225.4, 249.128, 60.0),
     ),
+    # H2D chassis with the Vortek hotend changer on the right nozzle (up to 6 induction hotends in a rack). The
+    # rack costs 20 mm of plate, so the right nozzle reaches X 25-330. The left nozzle is a fixed hotend as on
+    # the H2D. Values from Bambu Studio's "Bambu Lab H2C 0.4 nozzle" machine preset (extruder_printable_area,
+    # extruder_printable_height, extruder_max_nozzle_count, unprintable_filament_types).
+    "h2c": PrinterProfile(
+        key="h2c",
+        name="Bambu Lab H2C",
+        model_ids=("O1C2",),
+        presets=_H2C_PRESETS,
+        default_presets={
+            "hueforge": "0.08mm High Quality @BBL H2C",
+            "art": "0.24mm Standard @BBL H2C",
+            "functional": "0.24mm Standard @BBL H2C",
+        },
+        bed_mm=(330.0, 320.0, 325.0),
+        nozzles=(
+            Nozzle(
+                extruder=1, label="left", device_id=1, x_range=(0.0, 325.0), max_z=320.0,
+                unprintable_materials=("TPU",),
+            ),
+            Nozzle(
+                extruder=2, label="right", device_id=0, x_range=(25.0, 330.0), max_z=325.0,
+                hotend_slots=6, unprintable_materials=("PPS-CF", "PPA-CF"),
+            ),
+        ),
+        template_name="bambu_h2c_project_settings_template.json",
+        template_filaments=8,
+        max_ams_ht=8,
+        default_center=(99.0, 160.0),
+        prime_tower_defaults=(212.52, 249.128, 60.0),
+    ),
+}
+
+class NozzleVariant(NamedTuple):
+    """Presets and template for a non-0.4 mm nozzle. A None default means that pack mode cannot run on it."""
+
+    presets: FrozenSet[str]
+    default_presets: Mapping[str, Optional[str]]
+    template_name: str
+
+
+# Official H2C process presets for the other Vortek / fixed hotend sizes (Bambu Studio names them "... 0.6 nozzle").
+# HueForge needs 0.08 mm layers, below the 0.6 mm (0.12) and 0.8 mm (0.16) nozzles' minimum layer height.
+NOZZLE_VARIANTS: Dict[str, Dict[str, NozzleVariant]] = {
+    "h2c": {
+        "0.2": NozzleVariant(
+            presets=frozenset(
+                {
+                    "0.08mm High Quality @BBL H2C 0.2 nozzle",
+                    "0.10mm Standard @BBL H2C 0.2 nozzle",
+                    "0.12mm Balanced Quality @BBL H2C 0.2 nozzle",
+                }
+            ),
+            default_presets={
+                "hueforge": "0.08mm High Quality @BBL H2C 0.2 nozzle",
+                "art": "0.10mm Standard @BBL H2C 0.2 nozzle",
+                "functional": "0.12mm Balanced Quality @BBL H2C 0.2 nozzle",
+            },
+            template_name="bambu_h2c_0.2_project_settings_template.json",
+        ),
+        "0.6": NozzleVariant(
+            presets=frozenset(
+                {
+                    "0.18mm Balanced Quality @BBL H2C 0.6 nozzle",
+                    "0.24mm Balanced Quality @BBL H2C 0.6 nozzle",
+                    "0.24mm Balanced Strength @BBL H2C 0.6 nozzle",
+                    "0.30mm Standard @BBL H2C 0.6 nozzle",
+                }
+            ),
+            default_presets={
+                "hueforge": None,
+                "art": "0.24mm Balanced Quality @BBL H2C 0.6 nozzle",
+                "functional": "0.30mm Standard @BBL H2C 0.6 nozzle",
+            },
+            template_name="bambu_h2c_0.6_project_settings_template.json",
+        ),
+        "0.8": NozzleVariant(
+            presets=frozenset(
+                {
+                    "0.24mm Balanced Quality @BBL H2C 0.8 nozzle",
+                    "0.32mm Balanced Quality @BBL H2C 0.8 nozzle",
+                    "0.32mm Balanced Strength @BBL H2C 0.8 nozzle",
+                    "0.40mm Standard @BBL H2C 0.8 nozzle",
+                }
+            ),
+            default_presets={
+                "hueforge": None,
+                "art": "0.32mm Balanced Quality @BBL H2C 0.8 nozzle",
+                "functional": "0.40mm Standard @BBL H2C 0.8 nozzle",
+            },
+            template_name="bambu_h2c_0.8_project_settings_template.json",
+        ),
+    },
 }
 
 _ALIASES = {profile.name.lower(): key for key, profile in PRINTERS.items()}
@@ -152,33 +288,111 @@ _ALIASES.update({model.lower(): key for key, profile in PRINTERS.items() for mod
 # Words after a supported model name that make it a different machine.
 _OTHER_MACHINE_SUFFIXES = ("pro", "mini")
 
-# Bambu Studio paint_color codes for filament slots 1-16.
-SLOT_TO_PAINT_CODE: Dict[int, str] = {1: "4", 2: "8"}
-SLOT_TO_PAINT_CODE.update({slot: f"{slot - 3:X}C" for slot in range(3, 17)})
+# Bambu Studio caps a project at 32 physical filaments (MAX_PHYSICAL_FILAMENT_COUNT in libslic3r/Model.hpp).
+MAX_PROJECT_FILAMENTS = 32
 
 
-def get_printer(name: str) -> PrinterProfile:
-    """Look up a printer profile by key ('h2d'), Bambu Studio model name, or LAN model code ('O1D')."""
+def paint_code(slot: int) -> str:
+    """Bambu Studio's paint_color code for a whole triangle painted with this filament (TriangleSelector::serialize).
+
+    Slots 1-2 fit the 2-bit state ("4", "8"). From slot 3 the state is a "C" nibble followed by (slot - 3) in nibbles,
+    a run of "F" for every 15: slot 3 -> "0C", 16 -> "DC", 17 -> "EC", 18 -> "0FC". The string is written last nibble first.
+    """
+    if slot < 1:
+        raise ValueError(f"Filament slot {slot} is below 1")
+    if slot < 3:
+        return "4" if slot == 1 else "8"
+    rest = slot - 3
+    return f"{rest % 15:X}" + "F" * (rest // 15) + "C"
+
+
+SLOT_TO_PAINT_CODE: Dict[int, str] = {slot: paint_code(slot) for slot in range(1, MAX_PROJECT_FILAMENTS + 1)}
+
+
+def normalize_nozzle(value: Any) -> str:
+    """'0.6', 0.6, '0.60', '0.6mm' -> '0.6'. Rejects non-finite, non-positive, and boolean values without lossy rounding."""
+    if isinstance(value, bool):
+        raise ValueError(f"Nozzle diameter {value!r} is not a number like 0.4")
+    text = str(value).strip().lower().removesuffix("mm").strip()
+    if not text:
+        raise ValueError(f"Nozzle diameter {value!r} is not a number like 0.4")
+    try:
+        dec = Decimal(text)
+    except InvalidOperation:
+        raise ValueError(f"Nozzle diameter {value!r} is not a number like 0.4") from None
+    if not dec.is_finite() or dec <= 0:
+        raise ValueError(f"Nozzle diameter {value!r} must be a positive finite number like 0.4")
+    norm = format(dec.normalize(), "f")
+    if "." not in norm:
+        norm += ".0"
+    return norm
+
+
+def nozzle_sizes(printer: PrinterProfile) -> List[str]:
+    """Nozzle diameters with bundled presets and a template for this printer."""
+    return sorted({DEFAULT_NOZZLE_MM, *NOZZLE_VARIANTS.get(printer.key, {})}, key=float)
+
+
+def with_nozzle(printer: PrinterProfile, nozzle: Any) -> PrinterProfile:
+    """This printer's profile for another nozzle diameter (its presets, pack defaults and template)."""
+    size = normalize_nozzle(nozzle)
+    base = PRINTERS[printer.key]
+    if size == DEFAULT_NOZZLE_MM:
+        return base
+    variant = NOZZLE_VARIANTS.get(printer.key, {}).get(size)
+    if variant is None:
+        raise ValueError(f"No {size} mm nozzle profile for {base.name}; bundled sizes: {', '.join(nozzle_sizes(base))} mm")
+    return base._replace(
+        nozzle_mm=size,
+        presets=variant.presets,
+        default_presets=variant.default_presets,
+        template_name=variant.template_name,
+    )
+
+
+def get_printer(name: str, nozzle: Any = None) -> PrinterProfile:
+    """Look up a printer profile by key ('h2d', 'h2c'), Bambu Studio model name, or LAN model code ('O1D', 'O1C2')."""
     text = str(name or "").strip().lower()
     key = text if text in PRINTERS else _ALIASES.get(text)
     if key is None:
         raise ValueError(f"Unsupported printer {name!r}; expected one of {sorted(PRINTERS)}")
-    return PRINTERS[key]
+    return with_nozzle(PRINTERS[key], nozzle) if nozzle not in (None, "") else PRINTERS[key]
 
 
-def resolve_printer(explicit: Optional[str] = None, fallback: Optional[str] = None) -> PrinterProfile:
-    """Pick the printer from an explicit flag, then a manifest value, then $PANDA_PRINTER, then P2S."""
+def resolve_printer(
+    explicit: Optional[str] = None, fallback: Optional[str] = None, nozzle: Any = None
+) -> PrinterProfile:
+    """Pick the printer from an explicit flag, then a manifest value, then $PANDA_PRINTER, then P2S.
+
+    The nozzle comes from `nozzle` (flag or manifest), then $PANDA_NOZZLE, then 0.4 mm.
+    """
+    profile = PRINTERS[DEFAULT_PRINTER_KEY]
     for candidate in (explicit, fallback, os.environ.get(PRINTER_ENV_VAR)):
         if candidate and str(candidate).strip():
-            return get_printer(str(candidate))
-    return PRINTERS[DEFAULT_PRINTER_KEY]
+            profile = get_printer(str(candidate))
+            break
+    for size in (nozzle, os.environ.get(NOZZLE_ENV_VAR)):
+        if size not in (None, "") and str(size).strip():
+            return with_nozzle(profile, size)
+    return profile
+
+
+def all_presets() -> FrozenSet[str]:
+    """Every official preset of every supported printer and nozzle size."""
+    names = set()
+    for profile in PRINTERS.values():
+        names |= profile.presets
+    for variants in NOZZLE_VARIANTS.values():
+        for variant in variants.values():
+            names |= variant.presets
+    return frozenset(names)
 
 
 def translate_preset(preset: str, printer: PrinterProfile) -> Optional[str]:
     """Map another supported printer's process preset onto this printer (same layer height), or None."""
     if preset in printer.presets:
         return preset
-    if not any(preset in other.presets for other in PRINTERS.values()):
+    if preset not in all_presets():
         return None
     height = preset.split("mm", 1)[0]
     quality = preset.split(" @BBL", 1)[0]
@@ -206,9 +420,60 @@ def printer_from_model(model: Any) -> Optional[PrinterProfile]:
     return None
 
 
+def _raw_diameter_values(raw: Any) -> List[Any]:
+    if raw is None or raw == "":
+        return []
+    if isinstance(raw, list):
+        return list(raw)
+    return [raw]
+
+
+def validate_project_nozzles(proj: Mapping[str, Any]) -> Optional[str]:
+    """Validate and return the single nozzle diameter a project declares, or None if undeclared.
+
+    Checks every element of `nozzle_diameter` and `extruder_nozzle_diameter` so malformed or mixed
+    nozzle sizes (e.g. ['0.4', '0.8']) are rejected rather than silently reading only index 0.
+    """
+    found: List[str] = []
+    for key in ("nozzle_diameter", "extruder_nozzle_diameter"):
+        raw = proj.get(key)
+        if raw is None or raw == "" or raw == []:
+            continue
+        for item in _raw_diameter_values(raw):
+            if item in (None, ""):
+                raise ValueError(f"{key} contains an empty nozzle diameter entry: {raw!r}")
+            found.append(normalize_nozzle(item))
+    if found:
+        unique = sorted(set(found), key=float)
+        if len(unique) > 1:
+            raise ValueError(
+                f"Mixed nozzle diameters {unique} are not supported in one plate; all nozzles and hotends must use one size."
+            )
+        return unique[0]
+    match = re.search(r"(\d+(?:\.\d+)?) nozzle", str(proj.get("printer_settings_id") or ""))
+    if match:
+        return normalize_nozzle(match.group(1))
+    return None
+
+
+def project_nozzle(proj: Mapping[str, Any]) -> Optional[str]:
+    """Nozzle diameter a project_settings.config was built for ('0.6'), or None when undeclared or invalid."""
+    try:
+        return validate_project_nozzles(proj)
+    except ValueError:
+        return None
+
+
 def printer_from_project(proj: Mapping[str, Any]) -> Optional[PrinterProfile]:
-    """Identify the printer a project_settings.config was built for."""
-    return printer_from_model(proj.get("printer_model")) or printer_from_model(proj.get("printer_settings_id"))
+    """Identify the printer (and nozzle size, when bundled) a project_settings.config was built for."""
+    base = printer_from_model(proj.get("printer_model")) or printer_from_model(proj.get("printer_settings_id"))
+    size = project_nozzle(proj)
+    if base is None or size is None:
+        return base
+    try:
+        return with_nozzle(base, size)
+    except ValueError:
+        return base  # an unbundled nozzle size: callers compare project_nozzle() with profile.nozzle_mm
 
 
 def template_path(printer: PrinterProfile) -> Path:
@@ -223,6 +488,21 @@ def nozzle_for(printer: PrinterProfile, ref: Any) -> Nozzle:
             return nozzle
     choices = ", ".join(f"{n.label} ({n.extruder})" for n in printer.nozzles)
     raise ValueError(f"Unknown nozzle {ref!r} for {printer.name}; expected one of: {choices}")
+
+
+def extruder_nozzle_slots(max_counts: Sequence[Any]) -> List[str]:
+    """First global slot id of each extruder: Bambu Studio numbers hotend slots across extruders (H2C: 0 | 1-6)."""
+    starts, base = [], 0
+    for count in max_counts:
+        starts.append(str(base))
+        base += max(1, int(count or 1))
+    return starts
+
+
+def unprintable_on(nozzle: Nozzle, material: Any) -> bool:
+    """True when Bambu Studio refuses this filament type on this nozzle ('TPU' also covers 'TPU-AMS')."""
+    text = str(material or "").strip().upper()
+    return bool(text) and any(text == m or text.startswith(m + "-") for m in nozzle.unprintable_materials)
 
 
 def nozzle_for_device_id(printer: PrinterProfile, device_id: Any) -> Optional[Nozzle]:
@@ -290,16 +570,29 @@ def describe(printer: PrinterProfile) -> Dict[str, Any]:
     return {
         "key": printer.key,
         "name": printer.name,
+        "nozzle_mm": printer.nozzle_mm,
+        "nozzle_sizes_mm": nozzle_sizes(printer),
         "model_ids": list(printer.model_ids),
         "bed_mm": list(printer.bed_mm),
         "nozzles": [
-            {"extruder": n.extruder, "label": n.label, "x_range_mm": list(n.x_range), "max_z_mm": n.max_z}
+            {
+                "extruder": n.extruder,
+                "label": n.label,
+                "x_range_mm": list(n.x_range),
+                "max_z_mm": n.max_z,
+                "hotend_slots": n.hotend_slots,
+                "unprintable_materials": list(n.unprintable_materials),
+            }
             for n in printer.nozzles
         ],
         "all_nozzle_reach_mm": reach(printer),
         "presets": sorted(printer.presets),
         "default_presets": dict(printer.default_presets),
         "max_filaments": printer.max_filaments,
+        "max_ams_filaments": printer.max_ams_filaments,
+        "external_spool_slots": printer.external_spool_slots,
+        "max_ams_units": {"ams_2_pro": printer.max_ams, "ams_ht": printer.max_ams_ht},
+        "template_filaments": printer.template_filaments,
         "default_center": list(printer.default_center),
         "template": str(template_path(printer)),
     }
@@ -308,13 +601,16 @@ def describe(printer: PrinterProfile) -> Dict[str, Any]:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Show the printer profiles the Panda Panda Panda scripts support.")
     parser.add_argument("--printer", default=None, help=f"Printer key (default: all). One of {sorted(PRINTERS)}.")
+    parser.add_argument("--nozzle", default=None, help="Nozzle diameter in mm (default 0.4). Needs --printer.")
     args = parser.parse_args(argv)
     try:
-        keys = [get_printer(args.printer).key] if args.printer else sorted(PRINTERS)
+        if args.nozzle and not args.printer:
+            raise ValueError("--nozzle needs --printer")
+        profiles = [get_printer(args.printer, args.nozzle)] if args.printer else [PRINTERS[k] for k in sorted(PRINTERS)]
     except ValueError as exc:
         print(json.dumps({"verdict": "BLOCKED", "error": str(exc)}, indent=2))
         return 2
-    print(json.dumps({"default": resolve_printer().key, "printers": [describe(PRINTERS[k]) for k in keys]}, indent=2))
+    print(json.dumps({"default": resolve_printer().key, "printers": [describe(p) for p in profiles]}, indent=2))
     return 0
 
 

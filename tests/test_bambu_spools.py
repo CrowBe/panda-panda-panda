@@ -1247,3 +1247,137 @@ def test_greptile_regressions_rfid_dropout_deduction_and_mixed_known_unknown_ver
         and v["total_remain_grams"] == 100.0
         for v in rec["verify_first"]
     )
+
+
+def test_external_spools_sync_inventory_history_and_plan_swaps(tmp_path: Path, capsys) -> None:
+    inv = tmp_path / "ext_inv.json"
+    # 1. sync-ams with H2C Ext-L must save and reload cleanly (no SLOT_LABEL_RE SpoolError).
+    h2c_status = {
+        "printer": {"model": "O1C2", "profile": "h2c"},
+        "ams_slots": [
+            {"slot": 1, "label": "A1", "present": True, "hex": "#FFFFFF", "type": "PLA", "sub_brand": "PLA Basic", "state": 11, "rfid_verified": True, "remain_grams": 800.0, "remain_unknown": False, "nozzle": "right"},
+            {"slot": 9, "label": "Ext-L", "ams_type": "external", "present": True, "hex": "#D4E86A", "type": "PLA", "sub_brand": "", "state": 0, "rfid_verified": False, "remain_grams": None, "remain_unknown": True, "needs_manual_assignment": False, "slot_assignment_source": "manual", "nozzle": "left"},
+        ],
+    }
+    st_file = tmp_path / "h2c_status.json"
+    st_file.write_text(json.dumps(h2c_status), encoding="utf-8")
+    rc, sync_res = _run_cli(["sync-ams", "--file", str(inv), "--ams-status", str(st_file), "--trust-manual"], capsys)
+    assert rc == 0 and sync_res["verdict"] == "OK"
+    loaded_data, exists = bambu_spools.load_inventory(inv)
+    assert exists and "EXT-L" in loaded_data["bay_state"]
+
+    # pin-slot accepts Ext-L cleanly.
+    rc, pin_res = _run_cli(["pin-slot", "--file", str(inv), "--slot", "Ext-L", "--id", "ams_pla_d4e86a"], capsys)
+    assert rc == 0 and pin_res["slot"] == "EXT-L"
+
+    # 2. Raw MQTT snapshot parsing in _parse_snapshot_trays extracts vir_slot external spools.
+    raw_snap = {
+        "observed_at": "2026-12-18T01:00:00Z",
+        "job_name": "ext_job",
+        "raw": {
+            "ams": {"ams": [{"id": "0", "info": "2003", "tray": [{"id": "0", "tray_color": "FFFFFFFF", "tray_type": "PLA", "state": 11, "remain": 80, "tray_weight": "1000"}]}], "tray_exist_bits": "1"},
+            "vir_slot": [{"id": "254", "tray_type": "PLA", "tray_color": "D4E86AFF", "remain": -1, "tray_weight": "0"}],
+        },
+    }
+    _, jn, trays = bambu_spools._parse_snapshot_trays(raw_snap)
+    assert jn == "ext_job"
+    assert any(t["label"] == "EXT-L" and t["slot"] == 5 and t["hex"] == "#D4E86A" for t in trays)
+
+    # 3. reconcile-history uses snapshot slot->label map so A1 external slot 5 deducts EXT, NOT pinned B1.
+    inv_hist = tmp_path / "hist_inv.json"
+    _run_cli(["add", "--file", str(inv_hist), "--id", "ext_green", "--brand", "Generic", "--material", "PLA", "--name", "Ext Green", "--hex", "#00AE42", "--qty", "1", "--remain-grams", "500"], capsys)
+    _run_cli(["add", "--file", str(inv_hist), "--id", "b1_green", "--brand", "Generic", "--material", "PLA", "--name", "B1 Green", "--hex", "#00AE42", "--qty", "1", "--remain-grams", "500"], capsys)
+    _run_cli(["pin-slot", "--file", str(inv_hist), "--slot", "B1", "--id", "b1_green"], capsys)
+    _run_cli(["pin-slot", "--file", str(inv_hist), "--slot", "Ext", "--id", "ext_green"], capsys)
+
+    scan_dir = tmp_path / "runs"
+    scan_dir.mkdir()
+    arch = scan_dir / "ext_print.gcode.3mf"
+    with zipfile.ZipFile(arch, "w") as zf:
+        zf.writestr("Metadata/slice_info.config", '<config><plate><metadata key="index" value="1" /><filament id="5" type="PLA" color="#00AE42" used_g="25.0" /></plate></config>')
+    hist_file = tmp_path / "history.json"
+    hist_file.write_text(
+        json.dumps({
+            "snapshots": [
+                {
+                    "observed_at": "2026-12-18T02:00:00Z",
+                    "job_name": "ext_print",
+                    "ams_slots": [
+                        {"slot": 1, "label": "A1", "present": True, "hex": "#FFFFFF", "type": "PLA", "state": 11},
+                        {"slot": 5, "label": "Ext", "present": True, "hex": "#00AE42", "type": "PLA", "state": 0},
+                    ],
+                }
+            ],
+            "jobs": [{"job_key": "job_ext_5", "name": "ext_print"}],
+        }),
+        encoding="utf-8",
+    )
+    rc, rec_res = _run_cli(
+        ["reconcile-history", "--file", str(inv_hist), "--snapshots-json", str(hist_file), "--scan-3mf-dir", str(scan_dir), "--apply-usage"],
+        capsys,
+    )
+    assert rc == 0 and len(rec_res["applied_usage"]) == 1
+    assert rec_res["applied_usage"][0]["spool_id"] == "ext_green"
+    saved_hist = {sp["id"]: sp["remain_grams"] for sp in json.loads(inv_hist.read_text())["spools"]}
+    assert saved_hist["ext_green"] == 475.0 and saved_hist["b1_green"] == 500.0
+
+    # 4. plan-swaps with 5 colors loaded across A1-A4 + Ext under --slots 4 must not report ready_without_swaps=True.
+    inv_sw = tmp_path / "swap_ext.json"
+    for code in ("10100", "10101", "10200", "10601", "10501"):
+        _run_cli(["add", "--file", str(inv_sw), "--code", code, "--qty", "1"], capsys)
+    ams_5 = tmp_path / "ams_5.json"
+    ams_5.write_text(json.dumps({
+        "printer": {"model": "N2S", "profile": "a1"},
+        "ams_slots": [
+            {"slot": 1, "label": "A1", "present": True, "hex": "#FFFFFF", "type": "PLA", "sub_brand": "PLA Basic", "state": 11, "rfid_verified": True},
+            {"slot": 2, "label": "A2", "present": True, "hex": "#000000", "type": "PLA", "sub_brand": "PLA Basic", "state": 11, "rfid_verified": True},
+            {"slot": 3, "label": "A3", "present": True, "hex": "#C12E1F", "type": "PLA", "sub_brand": "PLA Basic", "state": 11, "rfid_verified": True},
+            {"slot": 4, "label": "A4", "present": True, "hex": "#0A2989", "type": "PLA", "sub_brand": "PLA Basic", "state": 11, "rfid_verified": True},
+            {"slot": 5, "label": "Ext", "ams_type": "external", "present": True, "hex": "#00AE42", "type": "PLA", "sub_brand": "PLA Basic", "state": 0, "rfid_verified": False},
+        ],
+    }), encoding="utf-8")
+    rc, sw4 = _run_cli(["plan-swaps", "--file", str(inv_sw), "--ams-status", str(ams_5), "--slots", "4", "--colors", "Jade White,Black,Red,Blue,Bambu Green"], capsys)
+    assert rc == 0
+    assert sw4["fits_ams_slots"] is False
+    assert sw4["can_print_with_owned_spools"] is False
+    assert sw4["ready_without_swaps"] is False
+    assert len(sw4["overflow_colors"]) == 1
+    rc, sw5 = _run_cli(["plan-swaps", "--file", str(inv_sw), "--ams-status", str(ams_5), "--slots", "5", "--colors", "Jade White,Black,Red,Blue,Bambu Green"], capsys)
+    assert rc == 0 and sw5["fits_ams_slots"] is True and sw5["ready_without_swaps"] is True
+
+    # 5. reconcile-history keeps ordinary A4 fallback when snapshots only report slots 1-3 (pinned A4 + two same-color spools).
+    inv_a4 = tmp_path / "a4_pin_inv.json"
+    _run_cli(["add", "--file", str(inv_a4), "--id", "white_1", "--code", "10100", "--qty", "1", "--remain-grams", "500"], capsys)
+    _run_cli(["add", "--file", str(inv_a4), "--id", "white_2", "--code", "10100", "--qty", "1", "--remain-grams", "500"], capsys)
+    _run_cli(["pin-slot", "--file", str(inv_a4), "--slot", "A4", "--id", "white_2"], capsys)
+    scan_a4 = tmp_path / "runs_a4"
+    scan_a4.mkdir()
+    arch_a4 = scan_a4 / "slot4_print.gcode.3mf"
+    with zipfile.ZipFile(arch_a4, "w") as zf:
+        zf.writestr("Metadata/slice_info.config", '<config><plate><metadata key="index" value="1" /><filament id="4" type="PLA" color="#FFFFFF" used_g="15.0" /></plate></config>')
+    hist_a4 = tmp_path / "hist_a4.json"
+    hist_a4.write_text(
+        json.dumps({
+            "snapshots": [
+                {
+                    "observed_at": "2026-12-18T03:00:00Z",
+                    "job_name": "slot4_print",
+                    "ams_slots": [
+                        {"slot": 1, "label": "A1", "present": True, "hex": "#000000", "type": "PLA", "state": 11},
+                        {"slot": 2, "label": "A2", "present": True, "hex": "#C12E1F", "type": "PLA", "state": 11},
+                        {"slot": 3, "label": "A3", "present": True, "hex": "#0A2989", "type": "PLA", "state": 11},
+                    ],
+                }
+            ],
+            "jobs": [{"job_key": "job_a4_pin", "name": "slot4_print"}],
+        }),
+        encoding="utf-8",
+    )
+    rc, rec_a4 = _run_cli(
+        ["reconcile-history", "--file", str(inv_a4), "--snapshots-json", str(hist_a4), "--scan-3mf-dir", str(scan_a4), "--apply-usage"],
+        capsys,
+    )
+    assert rc == 0 and len(rec_a4["applied_usage"]) == 1
+    assert rec_a4["applied_usage"][0]["spool_id"] == "white_2"
+    saved_a4 = {sp["id"]: sp["remain_grams"] for sp in json.loads(inv_a4.read_text())["spools"]}
+    assert saved_a4["white_2"] == 485.0 and saved_a4["white_1"] == 500.0

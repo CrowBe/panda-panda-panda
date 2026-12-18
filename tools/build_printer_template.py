@@ -16,6 +16,10 @@ Usage:
     git clone --depth 1 --branch v02.09.02.62 https://github.com/bambulab/BambuStudio
     python3 tools/build_printer_template.py --studio-src BambuStudio --printer h2d \
         --output data/bambu_h2d_project_settings_template.json
+    python3 tools/build_printer_template.py --studio-src BambuStudio --printer h2c \
+        --output data/bambu_h2c_project_settings_template.json
+    for n in 0.2 0.6 0.8; do python3 tools/build_printer_template.py --studio-src BambuStudio --printer h2c \
+        --nozzle $n --output data/bambu_h2c_${n}_project_settings_template.json; done
 
 An installed macOS Bambu Studio works too: `--studio-src /Applications/BambuStudio.app/Contents`.
 """
@@ -26,7 +30,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
@@ -108,9 +112,11 @@ def _shape_like(reference: Any, value: Any, key: str) -> Any:
     return value
 
 
-def build(studio_src: Path, printer_key: str, reference_template: Path) -> Dict[str, Any]:
-    printer = bambu_printers.get_printer(printer_key)
-    spec = TEMPLATE_SPECS[printer_key]
+def build(
+    studio_src: Path, printer_key: str, reference_template: Path, nozzle: str = "0.4", n_fil: Optional[int] = None
+) -> Dict[str, Any]:
+    printer = bambu_printers.get_printer(printer_key, nozzle)
+    spec = template_spec(printer_key, printer.nozzle_mm)
     profiles = Profiles(studio_src)
     reference = json.loads(reference_template.read_text(encoding="utf-8"))
     reference.pop(PRESET_OVERRIDES_KEY, None)
@@ -118,7 +124,7 @@ def build(studio_src: Path, printer_key: str, reference_template: Path) -> Dict[
     machine = profiles.resolve("machine", spec["machine"])
     process = profiles.resolve("process", spec["base_process"])
     filament = profiles.resolve("filament", spec["filament"])
-    n_fil = printer.max_filaments
+    n_fil = n_fil or printer.template_filaments
     n_ext = len(machine["nozzle_diameter"])
     n_fil_variants = len(filament.get("filament_extruder_variant") or [""])
 
@@ -141,7 +147,7 @@ def build(studio_src: Path, printer_key: str, reference_template: Path) -> Dict[
         if key in reference and key not in filament and reference[key]:
             out[key] = [reference[key][0]] * n_fil
 
-    colors = (list(reference["filament_colour"]) + list(EXTRA_FILAMENT_COLORS))[:n_fil]
+    colors = (list(reference["filament_colour"]) + list(EXTRA_FILAMENT_COLORS) + list(bambu_3mf_pack.EXTRA_SLOT_COLORS))[:n_fil]
     if len(colors) != n_fil:
         raise ValueError(f"need {n_fil} default filament colors, have {len(colors)}")
     nozzle_volumes = bambu_3mf_pack.project_nozzle_volumes(out, printer)
@@ -191,6 +197,12 @@ def build(studio_src: Path, printer_key: str, reference_template: Path) -> Dict[
         for key in sorted(FILAMENT_DEV_KEYS)
         if isinstance(filament.get(key), list) and key in out
     ]
+    if n_ext > 1:
+        # Global slot id of each installed hotend. Bambu Studio 2.9 finds no usable nozzle on a dual-nozzle
+        # plate when this list is empty ("No valid nozzle found. Please check nozzle count.").
+        project_values["extruder_nozzle_slot"] = bambu_printers.extruder_nozzle_slots(
+            machine.get("extruder_max_nozzle_count") or ["1"] * n_ext
+        )
     if n_ext == 1:
         # Single-nozzle printers serialize these like the P2S template: a scalar flush multiplier and no
         # per-nozzle AMS layout.
@@ -244,6 +256,53 @@ TEMPLATE_SPECS: Dict[str, Dict[str, str]] = {
         "bed_type": "Textured PEI Plate",
         "wipe_tower_y": "249.128",
     },
+    "h2c": {
+        "machine": "Bambu Lab H2C 0.4 nozzle",
+        "base_process": "0.20mm Standard @BBL H2C",
+        "filament": "Bambu PLA Basic @BBL H2C",
+        "bed_type": "Textured PEI Plate",
+        "wipe_tower_y": "249.128",
+    },
+}
+
+
+def check_filament_layout(studio_src: Path, printer_key: str, reference_template: Path, nozzle: str, built: Dict[str, Any]) -> None:
+    """Fail when the keys that grow per filament differ from bambu_3mf_pack.PER_FILAMENT_KEYS.
+
+    `pack` grows templates to the AMS slots a plate uses by copying filament 1's block of every key in that list.
+    Building once more with one extra filament shows which keys Bambu Studio lays out per filament.
+    """
+    count = len(built["filament_colour"])
+    bigger = build(studio_src, printer_key, reference_template, nozzle, n_fil=count + 1)
+    special = {"filament_colour", "filament_self_index", "filament_dev_value_count", "flush_volumes_matrix"}
+    grows = {
+        k for k, v in built.items()
+        if isinstance(v, list) and len(bigger.get(k) or []) != len(v) and k not in special
+    }
+    missing, stale = grows - bambu_3mf_pack.PER_FILAMENT_KEYS, bambu_3mf_pack.PER_FILAMENT_KEYS - grows
+    if missing or stale:
+        raise SystemExit(
+            "Per-filament keys changed; update PER_FILAMENT_KEYS in scripts/bambu_3mf_pack.py.\n"
+            f"  new per-filament keys: {sorted(missing)}\n  no longer per filament: {sorted(stale)}"
+        )
+
+
+def template_spec(printer_key: str, nozzle: str) -> Dict[str, str]:
+    """Official presets a template is built from. Other nozzle sizes use Bambu Studio's "<name> <size> nozzle" presets."""
+    spec = dict(TEMPLATE_SPECS[printer_key])
+    if nozzle != bambu_printers.DEFAULT_NOZZLE_MM:
+        suffix = f" {nozzle} nozzle"
+        spec["machine"] = spec["machine"].replace(" 0.4 nozzle", suffix)
+        spec["filament"] += suffix
+        spec["base_process"] = NOZZLE_BASE_PROCESS[(printer_key, nozzle)]
+    return spec
+
+
+# Bambu Studio's default_print_profile for each extra nozzle size.
+NOZZLE_BASE_PROCESS: Dict[tuple, str] = {
+    ("h2c", "0.2"): "0.10mm Standard @BBL H2C 0.2 nozzle",
+    ("h2c", "0.6"): "0.30mm Standard @BBL H2C 0.6 nozzle",
+    ("h2c", "0.8"): "0.40mm Standard @BBL H2C 0.8 nozzle",
 }
 
 
@@ -251,6 +310,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--studio-src", required=True, help="Path to a Bambu Studio source checkout.")
     parser.add_argument("--printer", required=True, choices=sorted(TEMPLATE_SPECS))
+    parser.add_argument("--nozzle", default=bambu_printers.DEFAULT_NOZZLE_MM, help="Nozzle diameter in mm (default 0.4).")
     parser.add_argument("--output", required=True)
     parser.add_argument(
         "--reference-template",
@@ -258,7 +318,8 @@ def main() -> int:
         help="Existing template that supplies the full key set and Bambu Studio default values.",
     )
     args = parser.parse_args()
-    result = build(Path(args.studio_src), args.printer, Path(args.reference_template))
+    result = build(Path(args.studio_src), args.printer, Path(args.reference_template), args.nozzle)
+    check_filament_layout(Path(args.studio_src), args.printer, Path(args.reference_template), args.nozzle, result)
     Path(args.output).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"output": args.output, "keys": len(result), "presets": sorted(result[PRESET_OVERRIDES_KEY])}, indent=2))
     return 0

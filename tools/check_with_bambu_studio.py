@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Pack a set of test plates and slice each one with a real Bambu Studio CLI.
+
+Maintainer tool (not installed, not run by CI). It covers what unit tests cannot: that Bambu Studio itself
+accepts the bundled templates and what `pack` writes into them. Each case is packed, audited, and sliced through
+`bambu_slice_gate.py`; the report shows Bambu Studio's return code and warnings, print time and grams, and which
+nozzle / hotend group each filament landed on.
+
+    python3 tools/check_with_bambu_studio.py                       # macOS default Bambu Studio path
+    python3 tools/check_with_bambu_studio.py --bambu-studio /path/to/bambu-studio --only h2c
+
+Headless Linux needs a display for the plate thumbnail; without a GPU the slice still succeeds but the gate
+reports the missing plate_1.png, which this tool lists as a note rather than a failure.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS = REPO_ROOT / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import bambu_3mf_pack  # noqa: E402
+import bambu_preflight  # noqa: E402
+import bambu_slice_gate  # noqa: E402
+
+THUMBNAIL_BLOCKER = "missing Metadata/plate_1.png"
+
+
+def _box(path: Path, dx: float, dy: float, dz: float) -> str:
+    hx, hy = dx / 2.0, dy / 2.0
+    v = [(-hx, -hy, 0.0), (hx, -hy, 0.0), (hx, hy, 0.0), (-hx, hy, 0.0), (-hx, -hy, dz), (hx, -hy, dz), (hx, hy, dz), (-hx, hy, dz)]
+    tris = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4), (2, 3, 7), (2, 7, 6), (0, 4, 7), (0, 7, 3), (1, 2, 6), (1, 6, 5)]
+    lines = ["solid box"]
+    for tri in tris:
+        lines += ["  facet normal 0 0 1", "    outer loop", *(f"      vertex {v[i][0]} {v[i][1]} {v[i][2]}" for i in tri), "    endloop", "  endfacet"]
+    path.write_text("\n".join(lines + ["endsolid box"]) + "\n", encoding="utf-8")
+    return path.name
+
+
+def _grid_manifest(folder: Path, slots: List[int], x0: float = 60.0, y0: float = 40.0, cols: int = 6, **extra: Any) -> Path:
+    part = _box(folder / "part.stl", 14.0, 10.0, 3.0)
+    objects = [
+        {
+            "name": f"slot{slot}",
+            "transform": f"1 0 0 0 1 0 0 0 1 {x0 + (i % cols) * 22} {y0 + (i // cols) * 18} 0",
+            "parts": [{"name": f"slot{slot}", "source": part, "extruder": slot}],
+        }
+        for i, slot in enumerate(slots)
+    ]
+    path = folder / "manifest.json"
+    path.write_text(json.dumps({"objects": objects, **extra}), encoding="utf-8")
+    return path
+
+
+def _ultimate_status() -> Dict[str, Any]:
+    """H2C Ultimate combo wiring: AMS A + B (AMS 2 Pro) on the right nozzle, one AMS HT on the left."""
+    def tray(i: int, color: str) -> Dict[str, Any]:
+        return {"id": str(i), "tray_color": color, "tray_type": "PLA", "tray_sub_brands": "PLA Basic", "state": 11, "remain": 80, "tray_weight": "1000"}
+
+    colors = ["FFFFFFFF", "101010FF", "C12E1FFF", "0A2989FF", "FEC600FF", "28A55AFF", "F08228FF", "8C46C8FF"]
+    raw = {
+        "state": "IDLE",
+        "printer": {"model": "O1C2"},
+        "ams": {"ams": {
+            "ams": [
+                {"id": "0", "info": "2003", "tray": [tray(i, colors[i]) for i in range(4)]},
+                {"id": "1", "info": "2003", "tray": [tray(i, colors[4 + i]) for i in range(4)]},
+                {"id": "128", "info": "2104", "tray": [tray(0, "00FF00FF")]},
+            ],
+            "tray_exist_bits": "100ff",
+            "tray_is_bbl_bits": "100ff",
+        }},
+    }
+    return bambu_preflight.normalize_printer_status(raw)
+
+
+CASES: List[Dict[str, Any]] = [
+    {"name": "p2s 2 colors", "printer": "p2s", "slots": [1, 2]},
+    {"name": "p2s 3 AMS, 12 colors", "printer": "p2s", "slots": list(range(1, 13)), "x0": 40},
+    {"name": "a1 4 colors (AMS lite)", "printer": "a1", "slots": [1, 2, 3, 4]},
+    {"name": "a1 4 AMS + external slot 5", "printer": "a1", "slots": [1, 2, 5]},
+    {"name": "h2d 2 nozzles", "printer": "h2d", "slots": [1, 5], "filament_nozzles": "1:R,5:L", "min_groups": 2},
+    {"name": "h2c 2 nozzles", "printer": "h2c", "slots": [1, 5], "filament_nozzles": "1:R,5:L", "min_groups": 2},
+    {"name": "h2c hueforge 0.08", "printer": "h2c", "slots": [1, 2, 3, 4], "filament_nozzles": "R,R,R,R", "mode": "hueforge"},
+    {"name": "h2c 4 colors, 1 hotend", "printer": "h2c", "slots": [1, 2, 3, 4], "filament_nozzles": "R,R,R,R", "expected_groups": 1},
+    {"name": "h2c 4 colors, 4 hotends", "printer": "h2c", "slots": [1, 2, 3, 4], "filament_nozzles": "R,R,R,R", "hotends": 4, "expected_groups": 4},
+    {"name": "h2c mixed flow 2+1hf", "printer": "h2c", "slots": [1, 2, 5], "filament_nozzles": "1:R,2:R,5:L", "hotends": "2+1hf", "min_groups": 3},
+    {"name": "h2c 0.2 nozzle", "printer": "h2c", "nozzle": "0.2", "slots": [1, 2, 5], "filament_nozzles": "1:R,2:R,5:L", "hotends": 2, "min_groups": 3},
+    {"name": "h2c 0.6 nozzle", "printer": "h2c", "nozzle": "0.6", "slots": [1, 2, 5], "filament_nozzles": "1:R,2:R,5:L", "hotends": 2, "min_groups": 3},
+    {"name": "h2c 0.8 nozzle", "printer": "h2c", "nozzle": "0.8", "slots": [1, 2, 5], "filament_nozzles": "1:R,2:R,5:L", "hotends": 2, "min_groups": 3},
+    {"name": "h2c 2 x AMS 2 Pro + AMS HT", "printer": "h2c", "slots": list(range(1, 10)), "ams_status": "ultimate", "hotends": 6, "min_groups": 7},
+    {"name": "h2c 24 slots", "printer": "h2c", "slots": list(range(1, 25)), "filament_nozzles": ",".join(["R"] * 16 + ["L"] * 8), "hotends": 6, "cols": 8, "min_groups": 7},
+    {"name": "h2c 26 slots (with Ext-L/R)", "printer": "h2c", "slots": [1, 25, 26], "filament_nozzles": "1:R,25:L,26:R", "hotends": 2, "min_groups": 3},
+]
+
+
+def run_case(case: Dict[str, Any], studio: Path, workdir: Path) -> Dict[str, Any]:
+    folder = workdir / re.sub(r"[^a-z0-9]+", "_", case["name"].lower()).strip("_")
+    folder.mkdir(parents=True)
+    manifest = _grid_manifest(folder, case["slots"], x0=case.get("x0", 60.0), cols=case.get("cols", 6))
+    plate = folder / "plate.3mf"
+    status = _ultimate_status() if case.get("ams_status") == "ultimate" else None
+    result: Dict[str, Any] = {"case": case["name"]}
+    try:
+        packed = bambu_3mf_pack.pack_from_manifest(
+            manifest, plate, printer=case["printer"], mode=case.get("mode"), nozzle=case.get("nozzle"),
+            hotends=case.get("hotends"), filament_nozzles=case.get("filament_nozzles"), ams_status=status,
+        )
+    except ValueError as exc:
+        return {**result, "ok": False, "detail": f"pack refused: {exc}"}
+    audit = bambu_3mf_pack.audit_3mf(plate)
+    subprocess.run(
+        [sys.executable, str(SCRIPTS / "bambu_cad_preview.py"), "inspect", "--input", str(plate), "--no-render",
+         "--profile", "simple-block", "--receipt", str(folder / "cad-preview-receipt.json")],
+        capture_output=True, check=False,
+    )
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPTS / "bambu_slice_gate.py"), "slice", "--input", str(plate), "--outputdir", str(folder / "out"),
+         "--bambu-studio", str(studio), "--cad-receipt", str(folder / "cad-preview-receipt.json"), "--allow-no-png-ci"],
+        capture_output=True, text=True, check=False,
+    )
+    try:
+        verdict = json.loads(proc.stdout or "{}")
+    except json.JSONDecodeError:
+        return {**result, "ok": False, "detail": f"slice gate output unreadable: {(proc.stdout + proc.stderr)[-300:]}"}
+    summary = verdict.get("slice_summary") or {}
+    raw_blockers = list(verdict.get("blockers") or [])
+    # macOS Bambu Studio renders plate_1.png reliably; only suppress the missing-thumbnail blocker on headless Linux.
+    blockers = [b for b in raw_blockers if sys.platform == "darwin" or THUMBNAIL_BLOCKER not in b]
+    groups = ""
+    group_map: Dict[str, str] = {}
+    sliced = verdict.get("exported_3mf_path")
+    if sliced and Path(sliced).is_file():
+        info = zipfile.ZipFile(sliced).read("Metadata/slice_info.config").decode("utf-8", "replace")
+        pairs = re.findall(r'<filament id="(\d+)"[^>]*group_id="(\d+)"', info)
+        groups = " ".join(f"{f}>{g}" for f, g in pairs)
+        group_map = dict(pairs)
+    distinct_groups = len(set(group_map.values()))
+    if "expected_groups" in case and distinct_groups != case["expected_groups"]:
+        blockers.append(f"expected {case['expected_groups']} distinct hotend group(s), got {distinct_groups} ({groups})")
+    if "min_groups" in case and distinct_groups < case["min_groups"]:
+        blockers.append(f"expected >= {case['min_groups']} distinct hotend group(s), got {distinct_groups} ({groups})")
+    ok = audit["verdict"] == "PROCEED" and summary.get("return_code") == 0 and not summary.get("warning_message") and not blockers
+    detail = (
+        f"rc={summary.get('return_code')} {summary.get('prediction_seconds', 0) // 60}min {summary.get('weight_g')}g "
+        f"preset={packed['preset']} filament>group: {groups}"
+    )
+    if not ok:
+        detail += f" | audit={audit['verdict']} {audit['errors']} warning={summary.get('warning_message')!r} blockers={blockers}"
+    return {**result, "ok": ok, "detail": detail}
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--bambu-studio", default=str(bambu_slice_gate.DEFAULT_BAMBU_STUDIO_BIN), help="Bambu Studio CLI binary.")
+    parser.add_argument("--only", default=None, help="Run only cases whose name contains this text (e.g. h2c, nozzle, AMS).")
+    parser.add_argument("--keep", default=None, help="Keep plates and slices in this folder instead of a temporary one.")
+    args = parser.parse_args(argv)
+    studio = Path(args.bambu_studio)
+    if not studio.exists():
+        print(f"Bambu Studio CLI not found at {studio}; pass --bambu-studio.", file=sys.stderr)
+        return 2
+    cases = [c for c in CASES if not args.only or args.only.lower() in c["name"].lower()]
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir = Path(args.keep) if args.keep else Path(tmp)
+        workdir.mkdir(parents=True, exist_ok=True)
+        results = [run_case(case, studio, workdir) for case in cases]
+    for r in results:
+        print(f"{'PASS' if r['ok'] else 'FAIL'}  {r['case']:30s} {r['detail']}")
+    return 0 if all(r["ok"] for r in results) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

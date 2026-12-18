@@ -35,7 +35,7 @@ import bambu_preflight  # noqa: E402
 
 VALID_STATUSES = ("on_hand", "ordered", "empty")
 HEX_RE = re.compile(r"^#[0-9A-F]{6}$")
-SLOT_LABEL_RE = re.compile(r"^(?:[A-Z][1-9]\d*|HT-[A-Z])$")
+SLOT_LABEL_RE = re.compile(r"^(?:[A-Z][1-9]\d*|HT-[A-Z]|EXT(?:-[LR])?)$")
 DEFAULT_SPOOL_WEIGHT_G = 1000.0
 DEFAULT_LOW_GRAMS = 200.0
 DEFAULT_CRITICAL_GRAMS = 100.0
@@ -923,12 +923,18 @@ def _normalize_slot_label(raw: Any) -> str:
     if text.isdigit() and int(text) >= 1:
         return _slot_label_for_index(int(text))
     if not SLOT_LABEL_RE.fullmatch(text):
-        raise SpoolError(f"Invalid AMS slot label {raw!r}; expected e.g. A1, A4, B1, or HT-A.")
+        raise SpoolError(f"Invalid AMS slot label {raw!r}; expected e.g. A1, A4, B1, HT-A, Ext, Ext-L, or Ext-R.")
     return text
 
 
 def _slot_index_for_label(label: str) -> int:
     norm = _normalize_slot_label(label)
+    if norm == "EXT":
+        return 200
+    if norm == "EXT-L":
+        return 201
+    if norm == "EXT-R":
+        return 202
     if norm.startswith("HT-"):
         return 100 + (ord(norm[3]) - ord("A"))
     unit_idx = ord(norm[0]) - ord("A")
@@ -3323,6 +3329,65 @@ def _parse_snapshot_trays(snap: Dict[str, Any]) -> Tuple[str, str, List[Dict[str
                 "tray_id_name": tray_id_name,
                 "state": state,
             })
+
+    # External spools (vir_slot on dual-nozzle, vt_tray on single-nozzle) follow AMS and AMS HT slots.
+    next_ext_slot = max([t["slot"] for t in trays_out] + [ht_first_slot - 1 + len(ht_units)]) + 1
+    for spool in bambu_preflight._external_spools(raw_mqtt):
+        vid = spool["_vir_id"]
+        is_dual_ext = spool.get("_source") == "vir_slot"
+        label = ("EXT-L" if vid == 254 else "EXT-R") if is_dual_ext else "EXT"
+        try:
+            state = int(spool.get("state") or 0)
+        except (TypeError, ValueError):
+            state = 0
+        tray_type = str(spool.get("tray_type") or "").strip()
+        sub_brand = str(spool.get("tray_sub_brands") or "").strip()
+        mat = sub_brand or tray_type
+        raw_hex = str(spool.get("tray_color") or "").strip()
+        norm_hex = None
+        if raw_hex:
+            stripped_hex = raw_hex.lstrip("#").upper()
+            if not (len(stripped_hex) == 8 and stripped_hex[6:] == "00"):
+                try:
+                    norm_hex = normalize_hex(raw_hex)
+                except SpoolError:
+                    norm_hex = None
+        present = bool(tray_type)
+        rfid_tag_uid = _clean_rfid_id(spool.get("tag_uid"))
+        remain_g = None
+        remain_raw = spool.get("remain")
+        raw_wt = spool.get("tray_weight")
+        has_raw_wt = "tray_weight" in spool and raw_wt not in (None, "")
+        if remain_raw is not None and has_raw_wt:
+            try:
+                rp = int(remain_raw)
+                wt = float(raw_wt)
+                if rp >= 0 and wt > 0:
+                    remain_g = round(wt * float(rp) / 100.0, 1)
+            except (TypeError, ValueError):
+                remain_g = None
+        ready = bool(present and tray_type and norm_hex and state not in (9, 25))
+        if not present and state not in (9, 25):
+            mode = "empty"
+        elif not ready:
+            mode = "dropped_blank"
+        elif rfid_tag_uid:
+            mode = "rfid"
+        else:
+            mode = "manual"
+        trays_out.append({
+            "label": label,
+            "slot": next_ext_slot,
+            "mode": mode,
+            "hex": norm_hex,
+            "material": mat or None,
+            "remain_grams": remain_g,
+            "rfid_uuid": None,
+            "rfid_tag_uid": rfid_tag_uid if ready else None,
+            "tray_id_name": None,
+            "state": state,
+        })
+        next_ext_slot += 1
     return observed_at, job_name, trays_out
 
 
@@ -3417,9 +3482,19 @@ def cmd_reconcile_history(args: argparse.Namespace) -> Dict[str, Any]:
         spool_last_rfid: Dict[str, float] = {}
         dropout_incidents: List[Dict[str, Any]] = []
         discovered_uuids: Dict[str, List[str]] = {}
+        job_slot_labels: Dict[str, Dict[int, set[str]]] = {}
+        all_slot_labels: Dict[int, set[str]] = {}
 
         for snap in snapshots:
             observed_at, job_name, trays = _parse_snapshot_trays(snap)
+            snap_jtok = _norm_job_token(job_name)
+            for tr in trays:
+                if tr.get("slot") is not None and tr.get("label"):
+                    s_idx = int(tr["slot"])
+                    s_lbl = str(tr["label"]).upper()
+                    all_slot_labels.setdefault(s_idx, set()).add(s_lbl)
+                    if snap_jtok:
+                        job_slot_labels.setdefault(snap_jtok, {}).setdefault(s_idx, set()).add(s_lbl)
             snap_present_uuids = {tr["rfid_uuid"] for tr in trays if tr.get("mode") == "rfid" and tr.get("rfid_uuid")}
             for tr in trays:
                 label = tr["label"]
@@ -3641,10 +3716,45 @@ def cmd_reconcile_history(args: argparse.Namespace) -> Dict[str, Any]:
                 job_had_failure = False
                 job_applied_slots: set[int] = set()
 
+                has_nonstandard_bays = any(k.startswith(("HT-", "EXT")) for k in bay_state)
+                nonstandard_snapshot_slots = {
+                    s_idx
+                    for s_idx, lbls in all_slot_labels.items()
+                    if any(lbl.startswith(("HT-", "EXT")) for lbl in lbls)
+                }
+                claimed_labels_by_other_slot: Dict[str, set[int]] = {}
+                for s_idx, lbls in all_slot_labels.items():
+                    for lbl in lbls:
+                        claimed_labels_by_other_slot.setdefault(lbl, set()).add(s_idx)
+
                 for su in slot_usages:
                     slot_num = su["slot"]
-                    slot_lbl = _slot_label_for_index(slot_num)
-                    bs = bay_state.get(slot_lbl) or {}
+                    slot_lbl: Optional[str] = None
+                    slot_label_ambiguous = False
+                    job_lbls = job_slot_labels.get(jtok, {}).get(slot_num)
+                    if job_lbls:
+                        if len(job_lbls) == 1:
+                            slot_lbl = next(iter(job_lbls))
+                        else:
+                            slot_label_ambiguous = True
+                    elif slot_num in all_slot_labels:
+                        seen_lbls = all_slot_labels[slot_num]
+                        if len(seen_lbls) == 1:
+                            slot_lbl = next(iter(seen_lbls))
+                        else:
+                            slot_label_ambiguous = True
+                    else:
+                        candidate_lbl = _slot_label_for_index(slot_num)
+                        claimed_elsewhere = bool(claimed_labels_by_other_slot.get(candidate_lbl, set()) - {slot_num})
+                        blocked_by_earlier_nonstandard = any(ns <= slot_num for ns in nonstandard_snapshot_slots)
+                        if (
+                            not claimed_elsewhere
+                            and not blocked_by_earlier_nonstandard
+                            and (slot_num <= 4 or not has_nonstandard_bays)
+                        ):
+                            slot_lbl = candidate_lbl
+
+                    bs = bay_state.get(slot_lbl) or {} if slot_lbl is not None else {}
                     matched_sp: Optional[Dict[str, Any]] = None
                     if bs.get("pinned") and bs.get("spool_id") in by_id:
                         pin_sp = by_id[bs["spool_id"]]
@@ -3658,7 +3768,7 @@ def cmd_reconcile_history(args: argparse.Namespace) -> Dict[str, Any]:
                         )
                         if mat_ok and color_ok:
                             matched_sp = pin_sp
-                    if matched_sp is None and su["hex"]:
+                    if matched_sp is None and not slot_label_ambiguous and su["hex"]:
                         c_sp = _find_matching_spools_for_slot({"hex": su["hex"], "material": su["material"]}, spools, include_empty=True)
                         if len(c_sp) == 1:
                             matched_sp = c_sp[0]
@@ -3670,6 +3780,8 @@ def cmd_reconcile_history(args: argparse.Namespace) -> Dict[str, Any]:
                                 rec = _deduct_grams_in_place(matched_sp, float(su["used_g"]), bool(args.assume_full), today_iso)
                                 rec["job_key"] = jkey
                                 rec["slot"] = slot_num
+                                if slot_lbl is not None:
+                                    rec["slot_label"] = slot_lbl
                                 applied_usage.append(rec)
                                 job_applied_slots.add(slot_num)
                             except SpoolError as exc:
@@ -3677,9 +3789,11 @@ def cmd_reconcile_history(args: argparse.Namespace) -> Dict[str, Any]:
                                 skipped_usage.append({"job_key": jkey, "slot": slot_num, "spool_id": sid, "reason": str(exc)})
                     elif args.apply_usage and not already_logged and slot_num not in prev_done_slots:
                         job_had_failure = True
-                        skipped_usage.append({"job_key": jkey, "slot": slot_num, "hex": su["hex"], "reason": "no_unambiguous_spool_match"})
+                        skip_reason = "ambiguous_slot_layout" if slot_label_ambiguous else "no_unambiguous_spool_match"
+                        skipped_usage.append({"job_key": jkey, "slot": slot_num, "hex": su["hex"], "reason": skip_reason})
                     job_slots_out.append({
                         "slot": slot_num,
+                        "slot_label": slot_lbl,
                         "used_g": su["used_g"],
                         "hex": su["hex"],
                         "spool_id": sid,
@@ -4122,13 +4236,14 @@ def cmd_plan_swaps(args: argparse.Namespace) -> Dict[str, Any]:
         lbl = _slot_label_for_index(i)
         if lbl not in ordered_bays and len(ordered_bays) < slot_limit:
             ordered_bays.append(lbl)
+    allowed_bays = set(ordered_bays)
 
     keep_slots: List[Dict[str, Any]] = []
     kept_labels = set()
     need_loading: List[Dict[str, Any]] = []
 
     for sp in resolved:
-        loaded_in = [lbl for lbl in sp.get("loaded_in_slots", []) if lbl not in kept_labels]
+        loaded_in = [lbl for lbl in sp.get("loaded_in_slots", []) if lbl in allowed_bays and lbl not in kept_labels]
         if loaded_in:
             lbl = loaded_in[0]
             kept_labels.add(lbl)
@@ -4171,12 +4286,14 @@ def cmd_plan_swaps(args: argparse.Namespace) -> Dict[str, Any]:
         else:
             overflow.append({"spool_id": sp["id"], "name": sp["name"], "hex": sp["hex"]})
 
+    fits_ams_slots = fits_ams and not overflow
+    can_print = len(missing) == 0 and fits_ams_slots
     return {
         "verdict": "OK",
         "ams_slot_limit": slot_limit,
-        "fits_ams_slots": fits_ams and not overflow,
-        "can_print_with_owned_spools": len(missing) == 0 and fits_ams and not overflow,
-        "ready_without_swaps": len(missing) == 0 and len(swaps) == 0 and not overflow,
+        "fits_ams_slots": fits_ams_slots,
+        "can_print_with_owned_spools": can_print,
+        "ready_without_swaps": can_print and len(swaps) == 0,
         "swap_count": len(swaps),
         "keep_slots": keep_slots,
         "swaps": swaps,
