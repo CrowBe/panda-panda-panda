@@ -514,6 +514,14 @@ python3 tools/check_with_bambu_studio.py                                  # macO
 python3 tools/check_with_bambu_studio.py --bambu-studio /path/to/bambu-studio --only h2c
 ```
 
+## Contributors
+
+Thank you to the community contributors who expanded printer support across the Bambu Lab lineup:
+
+- [@drake](https://github.com/drake) (Jonathan Drake) - Bambu Lab H2D dual-nozzle profile, official H2D template, per-nozzle reach, and global multi-AMS numbering ([#5](https://github.com/mvanhorn/panda-panda-panda/pull/5), [#6](https://github.com/mvanhorn/panda-panda-panda/pull/6))
+- [@bcanata](https://github.com/bcanata) (Buğra Canata) - Bambu Lab A1 profile, official A1 template, and live AMS lite readiness and zero-weight findings ([#9](https://github.com/mvanhorn/panda-panda-panda/pull/9), [#15](https://github.com/mvanhorn/panda-panda-panda/pull/15))
+- [@mgalpert](https://github.com/mgalpert) (Michael Galpert) - Bambu Lab H2C profile, Vortek hotend rack support, `0.2`/`0.4`/`0.6`/`0.8` mm H2C nozzle templates, multi-AMS template growth, external spool support, H2D nozzle-slot fix, and Bambu Studio CLI test harness ([#18](https://github.com/mvanhorn/panda-panda-panda/pull/18), [#19](https://github.com/mvanhorn/panda-panda-panda/pull/19))
+
 ## License
 
 The project code is [MIT licensed](LICENSE). The bundled printer templates include
