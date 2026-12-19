@@ -40,15 +40,23 @@ DEFAULT_WALL_PROBES = 2500
 
 MATERIAL_SHRINK_FACTOR: Dict[str, float] = {
     "pla": 1.0,
+    "pla-matte": 1.0,
+    "pla-silk": 1.0,
+    "pla-cf": 0.85,
+    "petg-hf": 1.0,
     "petg": 1.0,
+    "petg-cf": 0.9,
     "abs": 5.0,
     "asa": 5.0,
     "pc": 8.0,
     "pp": 8.0,
     "tpu": 1.0,
     "tpu-ams": 1.0,
+    "pa-cf": 2.2,
+    "paht-cf": 2.0,
     "pps-cf": 1.8,
     "ppa-cf": 2.0,
+    "support-pla": 1.0,
 }
 
 RULE_LABELS: Dict[str, str] = {
@@ -3586,6 +3594,233 @@ def assemble_check(
     return receipt
 
 
+def _rotation_matrix_align_down(normal: Tuple[float, float, float]) -> Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]:
+    """Build a right-handed orthonormal 3x3 rotation matrix (det=+1) mapping unit `normal` to (0, 0, -1)."""
+    nx, ny, nz = normal
+    nlen = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if nlen < 1e-12:
+        return ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+    nx, ny, nz = nx / nlen, ny / nlen, nz / nlen
+    # Target z-axis is -normal so R @ normal = (0, 0, -1)
+    rz = (-nx, -ny, -nz)
+    # Pick a stable reference axis not parallel to rz
+    ref = (1.0, 0.0, 0.0) if abs(rz[0]) < 0.85 else (0.0, 1.0, 0.0)
+    # rx = normalize(cross(ref, rz)) -> wait: cross(ry, rz) = rx, so build ry = normalize(cross(rz, ref)), rx = cross(ry, rz)
+    ry_raw = (
+        rz[1] * ref[2] - rz[2] * ref[1],
+        rz[2] * ref[0] - rz[0] * ref[2],
+        rz[0] * ref[1] - rz[1] * ref[0],
+    )
+    ry_len = math.sqrt(ry_raw[0] ** 2 + ry_raw[1] ** 2 + ry_raw[2] ** 2) or 1.0
+    ry = (ry_raw[0] / ry_len, ry_raw[1] / ry_len, ry_raw[2] / ry_len)
+    rx = (
+        ry[1] * rz[2] - ry[2] * rz[1],
+        ry[2] * rz[0] - ry[0] * rz[2],
+        ry[0] * rz[1] - ry[1] * rz[0],
+    )
+    return (rx, ry, rz)
+
+
+def _euler_xyz_deg_from_matrix(
+    mat: Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]
+) -> List[float]:
+    """Extract extrinsic XYZ Euler angles in degrees from an orthonormal 3x3 rotation matrix."""
+    r00, r01, r02 = mat[0]
+    r10, r11, r12 = mat[1]
+    r20, r21, r22 = mat[2]
+    sy = max(-1.0, min(1.0, -r20))
+    y = math.asin(sy)
+    if abs(abs(sy) - 1.0) > 1e-6:
+        x = math.atan2(r21, r22)
+        z = math.atan2(r10, r00)
+    else:
+        x = math.atan2(-r12, r11)
+        z = 0.0
+    return [round(math.degrees(x), 2), round(math.degrees(y), 2), round(math.degrees(z), 2)]
+
+
+def score_orientations(
+    input_path: Path,
+    *,
+    printer: Optional[str] = None,
+    overhang_limit_deg: float = DEFAULT_OVERHANG_LIMIT_DEG,
+    max_face_candidates: int = 6,
+) -> Dict[str, Any]:
+    """Score canonical + largest planar face print orientations by overhang area, bed contact, stability, and printer fit."""
+    if not input_path.is_file():
+        raise FileNotFoundError(f"Input CAD/3MF file not found: {input_path}")
+
+    printer_profile = bambu_printers.get_printer(printer) if printer else None
+    if printer_profile is None and input_path.suffix.lower() == ".3mf":
+        printer_profile = _printer_from_3mf(input_path)
+    if printer_profile is None:
+        printer_profile = bambu_printers.resolve_printer()
+    bed_mm, _ = printer_build_volumes(printer_profile)
+    bed_x, bed_y, bed_z = bed_mm
+
+    scene = _load_scene(input_path)
+    if scene.get("unresolved_refs"):
+        raise ValueError("Unresolved 3MF references: " + "; ".join(scene["unresolved_refs"]))
+    verts: List[Tuple[float, float, float]] = []
+    faces: List[Tuple[int, int, int]] = []
+    for obj in scene["objects"]:
+        for part in obj["parts"]:
+            off = len(verts)
+            verts.extend(part["verts"])
+            faces.extend((a + off, b + off, c + off) for a, b, c in part["faces"])
+
+    if not verts or not faces:
+        raise ValueError(f"No triangles found in {input_path.name}")
+
+    tri_normals: List[Tuple[float, float, float]] = []
+    tri_areas: List[float] = []
+    total_area = 0.0
+    for a, b, c in faces:
+        v0, v1, v2 = verts[a], verts[b], verts[c]
+        e1x, e1y, e1z = v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]
+        e2x, e2y, e2z = v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]
+        cx = e1y * e2z - e1z * e2y
+        cy = e1z * e2x - e1x * e2z
+        cz = e1x * e2y - e1y * e2x
+        mag = math.sqrt(cx * cx + cy * cy + cz * cz)
+        area = 0.5 * mag
+        tri_areas.append(area)
+        total_area += area
+        if mag > 1e-12:
+            tri_normals.append((cx / mag, cy / mag, cz / mag))
+        else:
+            tri_normals.append((0.0, 0.0, 0.0))
+
+    # Build canonical 6 axis-down orientations (each maps the named face normal onto the build plate -Z).
+    canonical: List[Tuple[str, Tuple[float, float, float]]] = [
+        ("as_modeled (-Z down)", (0.0, 0.0, -1.0)),
+        ("flipped_upside_down (+Z down)", (0.0, 0.0, 1.0)),
+        ("lay_on_+X", (1.0, 0.0, 0.0)),
+        ("lay_on_-X", (-1.0, 0.0, 0.0)),
+        ("lay_on_+Y", (0.0, 1.0, 0.0)),
+        ("lay_on_-Y", (0.0, -1.0, 0.0)),
+    ]
+    candidates_spec: List[Tuple[str, Tuple[float, float, float]]] = list(canonical)
+
+    # Cluster face normals (~5 deg tolerance) to find the largest distinct planar faces.
+    cos_cluster = math.cos(math.radians(5.0))
+    clusters: List[Dict[str, Any]] = []
+    for n, area in zip(tri_normals, tri_areas):
+        if area <= 1e-6 or (n[0] == 0.0 and n[1] == 0.0 and n[2] == 0.0):
+            continue
+        matched = False
+        for cl in clusters:
+            cn = cl["normal"]
+            if n[0] * cn[0] + n[1] * cn[1] + n[2] * cn[2] >= cos_cluster:
+                cl["area"] += area
+                matched = True
+                break
+        if not matched:
+            clusters.append({"normal": n, "area": area})
+    clusters.sort(key=lambda c: -c["area"])
+
+    added_faces = 0
+    for cl in clusters:
+        if added_faces >= max_face_candidates:
+            break
+        n = cl["normal"]
+        if any(n[0] * ex[0] + n[1] * ex[1] + n[2] * ex[2] >= cos_cluster for _, ex in candidates_spec):
+            continue
+        added_faces += 1
+        candidates_spec.append((f"planar_face_{added_faces}", n))
+
+    overhang_sin = math.sin(math.radians(max(1.0, min(89.0, overhang_limit_deg))))
+    scored: List[Dict[str, Any]] = []
+    for label, down_normal in candidates_spec:
+        if label == "as_modeled (-Z down)":
+            mat = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+        else:
+            mat = _rotation_matrix_align_down(down_normal)
+        r0, r1, r2 = mat
+        rot_verts = [
+            (
+                r0[0] * x + r0[1] * y + r0[2] * z,
+                r1[0] * x + r1[1] * y + r1[2] * z,
+                r2[0] * x + r2[1] * y + r2[2] * z,
+            )
+            for x, y, z in verts
+        ]
+        xs = [p[0] for p in rot_verts]
+        ys = [p[1] for p in rot_verts]
+        zs = [p[2] for p in rot_verts]
+        x_min, x_max = min(xs), max(xs)
+        y_min, y_max = min(ys), max(ys)
+        z_min, z_max = min(zs), max(zs)
+        dx, dy, dz = x_max - x_min, y_max - y_min, z_max - z_min
+
+        bed_contact_mm2 = 0.0
+        overhang_mm2 = 0.0
+        bed_z_tol = z_min + 0.15
+        for fi, (a, b, c) in enumerate(faces):
+            area = tri_areas[fi]
+            if area <= 1e-9:
+                continue
+            n = tri_normals[fi]
+            rnz = r2[0] * n[0] + r2[1] * n[1] + r2[2] * n[2]
+            fz_max = max(rot_verts[a][2], rot_verts[b][2], rot_verts[c][2])
+            if fz_max <= bed_z_tol and rnz < -0.5:
+                bed_contact_mm2 += area
+            elif rnz < -overhang_sin:
+                overhang_mm2 += area
+
+        overhang_pct = (overhang_mm2 / total_area) * 100.0 if total_area > 0.0 else 0.0
+        footprint_area = max(dx * dy, 1.0)
+        bed_contact_ratio = min(1.0, bed_contact_mm2 / footprint_area)
+        aspect_ratio = dz / max(min(dx, dy), 0.5)
+        fits_direct = dx <= bed_x + 1e-6 and dy <= bed_y + 1e-6 and dz <= bed_z + 1e-6
+        fits_rot90 = dy <= bed_x + 1e-6 and dx <= bed_y + 1e-6 and dz <= bed_z + 1e-6
+        if not fits_direct and fits_rot90:
+            # Left-multiply by +90 deg Z rotation so returned matrix, Euler angles, and size genuinely fit the bed.
+            mat = (
+                (-mat[1][0], -mat[1][1], -mat[1][2]),
+                (mat[0][0], mat[0][1], mat[0][2]),
+                mat[2],
+            )
+            dx, dy = dy, dx
+            fits_bed = True
+        else:
+            fits_bed = fits_direct
+
+        score = (
+            100.0
+            - 2.2 * overhang_pct
+            + 18.0 * bed_contact_ratio
+            - 2.5 * max(0.0, aspect_ratio - 2.0)
+            - 0.05 * dz
+            - (0.0 if fits_bed else 60.0)
+        )
+        scored.append(
+            {
+                "label": label,
+                "score": round(score, 2),
+                "fits_build_volume": fits_bed,
+                "size_mm": [round(dx, 2), round(dy, 2), round(dz, 2)],
+                "bed_contact_mm2": round(bed_contact_mm2, 2),
+                "overhang_mm2": round(overhang_mm2, 2),
+                "overhang_pct": round(overhang_pct, 2),
+                "aspect_ratio": round(aspect_ratio, 2),
+                "rotation_matrix_3x3": [[round(v, 6) for v in row] for row in mat],
+                "euler_xyz_deg": _euler_xyz_deg_from_matrix(mat),
+            }
+        )
+
+    scored.sort(key=lambda item: (not item["fits_build_volume"], -item["score"], item["overhang_mm2"], item["size_mm"][2]))
+    return {
+        "verdict": "OK",
+        "input_path": str(input_path.resolve()),
+        "printer": printer_profile.key,
+        "bed_mm": [round(bed_x, 2), round(bed_y, 2), round(bed_z, 2)],
+        "overhang_limit_deg": overhang_limit_deg,
+        "recommended": scored[0],
+        "candidates": scored,
+    }
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Pure-stdlib pre-slice CAD FDM physics linter and multi-view/cross-section previewer."
@@ -3628,6 +3863,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_asm.add_argument("--no-render", action="store_true", help="Skip assembled PNG rendering.")
     p_asm.add_argument("--fail-on-collision", action="store_true", help="Exit non-zero if verdict is FAIL or INCONCLUSIVE.")
 
+    p_ori = sub.add_parser("orient", help="Score print orientations by overhang area, bed contact, stability, and printer build volume.")
+    p_ori.add_argument("--input", required=True, help="Path to .3mf, .stl, or .npz mesh.")
+    p_ori.add_argument("--printer", choices=sorted(bambu_printers.PRINTERS), default=None, help="Target Bambu printer key.")
+    p_ori.add_argument("--overhang-limit", type=float, default=DEFAULT_OVERHANG_LIMIT_DEG, help="Overhang angle threshold from vertical in degrees (default 45.0).")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "inspect":
@@ -3667,6 +3907,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps(result, indent=2))
             if args.fail_on_collision and result["verdict"] != "OK":
                 return 2
+            return 0
+        if args.command == "orient":
+            result = score_orientations(
+                input_path=Path(args.input),
+                printer=args.printer,
+                overhang_limit_deg=args.overhang_limit,
+            )
+            print(json.dumps(result, indent=2))
             return 0
     except Exception as exc:
         print(json.dumps({"verdict": "BLOCKED", "error": str(exc)}, indent=2))

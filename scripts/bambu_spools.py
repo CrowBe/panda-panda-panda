@@ -31,6 +31,7 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 import bambu_preflight  # noqa: E402
+import bambu_printers  # noqa: E402
 
 
 VALID_STATUSES = ("on_hand", "ordered", "empty")
@@ -719,6 +720,216 @@ SPOOL_CATALOG: Dict[str, Dict[str, Any]] = {
         "color_family": "blue",
         "tags": ["silk", "silk+", "blue"],
         "traits": ["silk"],
+    },
+    # Engineering & specialty Bambu filaments (verified against Bambu Studio 2.9.2.62 filaments_color_codes.json)
+    "bambu_14100": {
+        "id": "bambu_14100",
+        "code": "14100",
+        "brand": "Bambu Lab",
+        "material": "PLA-CF",
+        "name": "PLA-CF Black",
+        "hex": "#000000",
+        "color_family": "black",
+        "tags": ["pla-cf", "cf", "carbon", "black", "abrasive"],
+        "traits": ["abrasive", "matte"],
+    },
+    "bambu_14101": {
+        "id": "bambu_14101",
+        "code": "14101",
+        "brand": "Bambu Lab",
+        "material": "PLA-CF",
+        "name": "PLA-CF Lava Gray",
+        "hex": "#4D5054",
+        "color_family": "gray",
+        "tags": ["pla-cf", "cf", "carbon", "gray", "abrasive"],
+        "traits": ["abrasive", "matte"],
+    },
+    "bambu_14601": {
+        "id": "bambu_14601",
+        "code": "14601",
+        "brand": "Bambu Lab",
+        "material": "PLA-CF",
+        "name": "PLA-CF Royal Blue",
+        "hex": "#2842AD",
+        "color_family": "blue",
+        "tags": ["pla-cf", "cf", "carbon", "blue", "abrasive"],
+        "traits": ["abrasive", "matte"],
+    },
+    "bambu_32101": {
+        "id": "bambu_32101",
+        "code": "32101",
+        "brand": "Bambu Lab",
+        "material": "PETG Translucent",
+        "name": "PETG Translucent Clear",
+        "hex": "#E8EEF2",
+        "color_family": "white",
+        "tags": ["petg", "translucent", "clear", "diffuser"],
+        "traits": ["translucent"],
+    },
+    "bambu_32300": {
+        "id": "bambu_32300",
+        "code": "32300",
+        "brand": "Bambu Lab",
+        "material": "PETG Translucent",
+        "name": "PETG Translucent Orange",
+        "hex": "#FF911A",
+        "color_family": "orange",
+        "tags": ["petg", "translucent", "orange", "diffuser"],
+        "traits": ["translucent"],
+    },
+    "bambu_32600": {
+        "id": "bambu_32600",
+        "code": "32600",
+        "brand": "Bambu Lab",
+        "material": "PETG Translucent",
+        "name": "PETG Translucent Light Blue",
+        "hex": "#61B0FF",
+        "color_family": "blue",
+        "tags": ["petg", "translucent", "blue", "diffuser"],
+        "traits": ["translucent"],
+    },
+    "bambu_31100": {
+        "id": "bambu_31100",
+        "code": "31100",
+        "brand": "Bambu Lab",
+        "material": "PETG-CF",
+        "name": "PETG-CF Black",
+        "hex": "#000000",
+        "color_family": "black",
+        "tags": ["petg-cf", "cf", "carbon", "black", "abrasive"],
+        "traits": ["abrasive"],
+    },
+    "bambu_31101": {
+        "id": "bambu_31101",
+        "code": "31101",
+        "brand": "Bambu Lab",
+        "material": "PETG-CF",
+        "name": "PETG-CF Titan Gray",
+        "hex": "#565656",
+        "color_family": "gray",
+        "tags": ["petg-cf", "cf", "carbon", "gray", "abrasive"],
+        "traits": ["abrasive"],
+    },
+    "bambu_40100": {
+        "id": "bambu_40100",
+        "code": "40100",
+        "brand": "Bambu Lab",
+        "material": "ABS",
+        "name": "ABS White",
+        "hex": "#FFFFFF",
+        "color_family": "white",
+        "tags": ["abs", "white", "engineering", "enclosed"],
+        "traits": ["enclosed"],
+    },
+    "bambu_40101": {
+        "id": "bambu_40101",
+        "code": "40101",
+        "brand": "Bambu Lab",
+        "material": "ABS",
+        "name": "ABS Black",
+        "hex": "#000000",
+        "color_family": "black",
+        "tags": ["abs", "black", "engineering", "enclosed"],
+        "traits": ["enclosed"],
+    },
+    "bambu_40600": {
+        "id": "bambu_40600",
+        "code": "40600",
+        "brand": "Bambu Lab",
+        "material": "ABS",
+        "name": "ABS Blue",
+        "hex": "#0A2CA5",
+        "color_family": "blue",
+        "tags": ["abs", "blue", "engineering", "enclosed"],
+        "traits": ["enclosed"],
+    },
+    "bambu_45101": {
+        "id": "bambu_45101",
+        "code": "45101",
+        "brand": "Bambu Lab",
+        "material": "ASA",
+        "name": "ASA Black",
+        "hex": "#000000",
+        "color_family": "black",
+        "tags": ["asa", "black", "outdoor", "uv", "enclosed"],
+        "traits": ["enclosed"],
+    },
+    "bambu_45102": {
+        "id": "bambu_45102",
+        "code": "45102",
+        "brand": "Bambu Lab",
+        "material": "ASA",
+        "name": "ASA Gray",
+        "hex": "#8A949E",
+        "color_family": "gray",
+        "tags": ["asa", "gray", "outdoor", "uv", "enclosed"],
+        "traits": ["enclosed"],
+    },
+    "bambu_45600": {
+        "id": "bambu_45600",
+        "code": "45600",
+        "brand": "Bambu Lab",
+        "material": "ASA",
+        "name": "ASA Blue",
+        "hex": "#2140B4",
+        "color_family": "blue",
+        "tags": ["asa", "blue", "outdoor", "uv", "enclosed"],
+        "traits": ["enclosed"],
+    },
+    "bambu_51100": {
+        "id": "bambu_51100",
+        "code": "51100",
+        "brand": "Bambu Lab",
+        "material": "TPU 95A HF",
+        "name": "TPU 95A HF Black",
+        "hex": "#101820",
+        "color_family": "black",
+        "tags": ["tpu", "flexible", "black"],
+        "traits": ["flexible"],
+    },
+    "bambu_51600": {
+        "id": "bambu_51600",
+        "code": "51600",
+        "brand": "Bambu Lab",
+        "material": "TPU 95A HF",
+        "name": "TPU 95A HF Blue",
+        "hex": "#0072CE",
+        "color_family": "blue",
+        "tags": ["tpu", "flexible", "blue"],
+        "traits": ["flexible"],
+    },
+    "bambu_53101": {
+        "id": "bambu_53101",
+        "code": "53101",
+        "brand": "Bambu Lab",
+        "material": "TPU for AMS",
+        "name": "TPU for AMS Black",
+        "hex": "#000000",
+        "color_family": "black",
+        "tags": ["tpu", "tpu-ams", "flexible", "ams", "black"],
+        "traits": ["flexible"],
+    },
+    "bambu_53600": {
+        "id": "bambu_53600",
+        "code": "53600",
+        "brand": "Bambu Lab",
+        "material": "TPU for AMS",
+        "name": "TPU for AMS Blue",
+        "hex": "#5898DD",
+        "color_family": "blue",
+        "tags": ["tpu", "tpu-ams", "flexible", "ams", "blue"],
+        "traits": ["flexible"],
+    },
+    "bambu_65104": {
+        "id": "bambu_65104",
+        "code": "65104",
+        "brand": "Bambu Lab",
+        "material": "Support For PLA",
+        "name": "Support For PLA White",
+        "hex": "#FFFFFF",
+        "color_family": "white",
+        "tags": ["support", "pla", "interface", "white"],
+        "traits": ["support"],
     },
 }
 
@@ -4273,53 +4484,170 @@ def cmd_plan_swaps(args: argparse.Namespace) -> Dict[str, Any]:
                 ordered_bays.append(lbl)
     allowed_bays = set(ordered_bays)
 
+    # Build nozzle-compatibility map for dual-nozzle printers (H2D, H2D Pro, H2C) from actual reported bay bindings.
+    printer_profile: Optional[bambu_printers.PrinterProfile] = None
+    if getattr(args, "printer", None):
+        printer_profile = bambu_printers.get_printer(args.printer)
+    elif ams_status:
+        printer_profile = bambu_printers.printer_from_model((ams_status.get("printer") or {}).get("model"))
+
+    bay_nozzle_map: Dict[str, bambu_printers.NozzleSpec] = {}
+    if printer_profile is not None and printer_profile.is_multi_nozzle and ams_status:
+        by_ext = {n.extruder: n for n in printer_profile.nozzles}
+        by_lbl = {n.label.lower(): n for n in printer_profile.nozzles}
+        for s in ams_status.get("ams_slots") or []:
+            lbl = str(s.get("label") or "").strip()
+            if not lbl:
+                continue
+            nz = by_ext.get(s.get("extruder")) or by_lbl.get(str(s.get("nozzle") or "").strip().lower())
+            if nz is not None:
+                bay_nozzle_map[lbl] = nz
+
+    def _bay_compatible(lbl: str, sp: Mapping[str, Any]) -> bool:
+        nz = bay_nozzle_map.get(lbl)
+        if nz is None:
+            return True
+        mat = str(sp.get("material") or "")
+        return not bambu_printers.unprintable_on(nz, mat)
+
+    def _bay_is_vortek(lbl: str) -> bool:
+        nz = bay_nozzle_map.get(lbl)
+        return bool(nz is not None and nz.hotend_slots > 1)
+
     keep_slots: List[Dict[str, Any]] = []
     kept_labels = set()
     need_loading: List[Dict[str, Any]] = []
+    nozzle_warnings: List[str] = []
 
     for sp in resolved:
         loaded_in = [lbl for lbl in sp.get("loaded_in_slots", []) if lbl in allowed_bays and lbl not in kept_labels]
-        if loaded_in:
-            lbl = loaded_in[0]
+        compat_loaded = [lbl for lbl in loaded_in if _bay_compatible(lbl, sp)]
+        if compat_loaded:
+            # Prefer a Vortek bay (H2C right nozzle) when the spool is already loaded in multiple compatible bays
+            compat_loaded.sort(key=lambda lbl: (0 if _bay_is_vortek(lbl) else 1, ordered_bays.index(lbl)))
+            lbl = compat_loaded[0]
             kept_labels.add(lbl)
-            keep_slots.append({
+            entry = {
                 "slot": lbl,
                 "spool_id": sp["id"],
                 "name": sp["name"],
                 "hex": sp["hex"],
                 "traits": list(sp.get("traits") or []),
-            })
+            }
+            if lbl in bay_nozzle_map:
+                entry["nozzle"] = bay_nozzle_map[lbl].label
+            keep_slots.append(entry)
         else:
+            if loaded_in:
+                bad_lbl = loaded_in[0]
+                bad_nz = bay_nozzle_map.get(bad_lbl)
+                nozzle_warnings.append(
+                    f"Spool {sp['name']!r} ({sp.get('material')}) is currently in {bad_lbl} "
+                    f"({bad_nz.label if bad_nz else 'incompatible'} nozzle), which cannot print {sp.get('material')} on "
+                    f"{printer_profile.name if printer_profile else 'this printer'}; moving to a compatible nozzle bay."
+                )
             need_loading.append(sp)
 
-    # Prefer empty bays first so we never unload a seated spool when an empty bay is available
+    # Prefer empty bays first (and Vortek right-nozzle bays on H2C) while enforcing dual-nozzle printability
     empty_labels = [lbl for lbl in ordered_bays if lbl not in kept_labels and lbl not in occupied_labels]
     occupied_unused_labels = [lbl for lbl in ordered_bays if lbl not in kept_labels and lbl in occupied_labels]
+    empty_labels.sort(key=lambda lbl: (0 if _bay_is_vortek(lbl) else 1, ordered_bays.index(lbl)))
+    occupied_unused_labels.sort(key=lambda lbl: (0 if _bay_is_vortek(lbl) else 1, ordered_bays.index(lbl)))
     available_labels = empty_labels + occupied_unused_labels
 
     swaps: List[Dict[str, Any]] = []
     overflow: List[Dict[str, Any]] = []
-    for sp in need_loading:
-        if available_labels:
-            lbl = available_labels.pop(0)
-            prev = slot_table.get(lbl)
-            unassigned_prev = unassigned_table.get(lbl)
-            if prev is not None:
-                unload_desc: Optional[str] = f"{prev['name']} ({prev['hex']})"
-            elif unassigned_prev is not None:
-                unload_desc = "Unassigned seated spool (needs_manual_assignment)"
-            else:
-                unload_desc = None
-            swaps.append({
-                "slot": lbl,
-                "unload": unload_desc,
-                "load_spool_id": sp["id"],
-                "load": f"{sp['name']} ({sp['hex']})",
-                "hex": sp["hex"],
-                "traits": list(sp.get("traits") or []),
-            })
+    # Track spool object behind each assigned bay so we can relocate a flexible kept/swapped spool if a
+    # nozzle-constrained material needs its bay (bipartite augmenting-path step, preserving minimum swaps).
+    spool_by_id: Dict[str, Dict[str, Any]] = {sp["id"]: sp for sp in resolved}
+
+    def _make_swap_entry(lbl: str, sp: Mapping[str, Any]) -> Dict[str, Any]:
+        prev = slot_table.get(lbl)
+        unassigned_prev = unassigned_table.get(lbl)
+        if prev is not None:
+            unload_desc: Optional[str] = f"{prev['name']} ({prev['hex']})"
+        elif unassigned_prev is not None:
+            unload_desc = "Unassigned seated spool (needs_manual_assignment)"
         else:
-            overflow.append({"spool_id": sp["id"], "name": sp["name"], "hex": sp["hex"]})
+            unload_desc = None
+        entry = {
+            "slot": lbl,
+            "unload": unload_desc,
+            "load_spool_id": sp["id"],
+            "load": f"{sp['name']} ({sp['hex']})",
+            "hex": sp["hex"],
+            "traits": list(sp.get("traits") or []),
+        }
+        if lbl in bay_nozzle_map:
+            entry["nozzle"] = bay_nozzle_map[lbl].label
+        return entry
+
+    def _find_relocation_bay(for_sp: Mapping[str, Any]) -> Optional[Tuple[str, str]]:
+        """Find a currently kept or swapped bay `src_lbl` compatible with `for_sp` whose occupant can move to a free bay."""
+        # Prefer moving a swapped spool first, then a kept spool (minimizes extra physical swaps).
+        assigned_bays: List[Tuple[str, str, Dict[str, Any]]] = []
+        for item in swaps:
+            sp_occ = spool_by_id.get(item["load_spool_id"])
+            if sp_occ is not None:
+                assigned_bays.append(("swap", item["slot"], sp_occ))
+        for item in keep_slots:
+            sp_occ = spool_by_id.get(item["spool_id"])
+            if sp_occ is not None:
+                assigned_bays.append(("keep", item["slot"], sp_occ))
+
+        for _kind, src_lbl, occ_sp in assigned_bays:
+            if not _bay_compatible(src_lbl, for_sp):
+                continue
+            dest_candidates = [d for d in available_labels if _bay_compatible(d, occ_sp)]
+            if dest_candidates:
+                return src_lbl, dest_candidates[0]
+        return None
+
+    # Assign nozzle-constrained materials first so they aren't crowded out of their required nozzle's bays.
+    need_loading.sort(
+        key=lambda sp: (
+            sum(1 for lbl in available_labels if _bay_compatible(lbl, sp)),
+            sp["id"],
+        )
+    )
+    for sp in need_loading:
+        compat_avail = [lbl for lbl in available_labels if _bay_compatible(lbl, sp)]
+        if compat_avail:
+            lbl = compat_avail[0]
+            available_labels.remove(lbl)
+            swaps.append(_make_swap_entry(lbl, sp))
+            continue
+
+        reloc = _find_relocation_bay(sp)
+        if reloc is not None:
+            src_lbl, dest_lbl = reloc
+            available_labels.remove(dest_lbl)
+            # Relocate occupant from src_lbl -> dest_lbl
+            moved_from_keep = next((k for k in keep_slots if k["slot"] == src_lbl), None)
+            if moved_from_keep is not None:
+                keep_slots.remove(moved_from_keep)
+                kept_labels.discard(src_lbl)
+                occ_sp = spool_by_id[moved_from_keep["spool_id"]]
+                swaps.append(_make_swap_entry(dest_lbl, occ_sp))
+                nozzle_warnings.append(
+                    f"Relocating {occ_sp['name']!r} from {src_lbl} to {dest_lbl} to free a compatible "
+                    f"{bay_nozzle_map[src_lbl].label if src_lbl in bay_nozzle_map else ''} nozzle bay for {sp['name']!r}."
+                )
+            else:
+                moved_swap = next(s for s in swaps if s["slot"] == src_lbl)
+                swaps.remove(moved_swap)
+                occ_sp = spool_by_id[moved_swap["load_spool_id"]]
+                swaps.append(_make_swap_entry(dest_lbl, occ_sp))
+            swaps.append(_make_swap_entry(src_lbl, sp))
+        else:
+            overflow_item: Dict[str, Any] = {"spool_id": sp["id"], "name": sp["name"], "hex": sp["hex"]}
+            if available_labels and bay_nozzle_map:
+                overflow_item["reason"] = "no_compatible_nozzle_bay"
+                nozzle_warnings.append(
+                    f"No compatible nozzle bay available for {sp['name']!r} ({sp.get('material')}) on "
+                    f"{printer_profile.name if printer_profile else 'target printer'}."
+                )
+            overflow.append(overflow_item)
 
     fits_ams_slots = fits_ams and not overflow
     can_print = len(missing) == 0 and fits_ams_slots
@@ -4333,6 +4661,7 @@ def cmd_plan_swaps(args: argparse.Namespace) -> Dict[str, Any]:
         "keep_slots": keep_slots,
         "swaps": swaps,
         "material_notes": _material_notes_for_items(resolved),
+        "nozzle_warnings": nozzle_warnings,
         "unassigned_slots": unassigned_slots,
         "bay_diagnostics": bay_diagnostics,
         "missing_colors": missing,

@@ -334,3 +334,71 @@ def test_export_multicolor_manifest_printer_aware(tmp_path: Path) -> None:
     assert data["printer"] == "a1_mini"
     assert data["preset"] == "0.24mm Draft @BBL A1M"
     assert data["objects"][0]["transform"] == "1 0 0 0 1 0 0 0 1 90.0 90.0 0.0"
+
+
+def test_gridfinity_baseplate_and_bin_dimensions_and_watertight(tmp_path: Path) -> None:
+    bp = cad_lib.gridfinity_baseplate(2, 1, magnet_holes=True)
+    assert len(bp.decompose()) == 1
+    bb = bp.bounding_box()
+    assert (bb[3] - bb[0]) == pytest.approx(84.0, abs=0.05)
+    assert (bb[4] - bb[1]) == pytest.approx(42.0, abs=0.05)
+    assert bb[2] == pytest.approx(0.0, abs=1e-4)
+
+    gf_bin = cad_lib.gridfinity_bin(2, 1, 3, stackable_lip=True, magnet_holes=True)
+    assert len(gf_bin.decompose()) == 1
+    bbb = gf_bin.bounding_box()
+    assert (bbb[3] - bbb[0]) == pytest.approx(83.5, abs=0.05)
+    assert (bbb[4] - bbb[1]) == pytest.approx(41.5, abs=0.05)
+    assert (bbb[5] - bbb[2]) == pytest.approx(25.4, abs=0.05)
+
+    bin_stl = tmp_path / "gf_bin.stl"
+    cad_lib.manifold_to_stl(gf_bin, bin_stl)
+    rcpt = bambu_cad_preview.inspect_cad(bin_stl, render_png=False, receipt_path=tmp_path / "bin_rcpt.json")
+    assert rcpt["verdict"] == "PASS", rcpt["blockers"]
+
+
+def test_multiboard_snap_and_tile_mount_watertight(tmp_path: Path) -> None:
+    snap = cad_lib.multiboard_snap(clearance=0.15, flush=True)
+    assert len(snap.decompose()) == 1
+    sbb = snap.bounding_box()
+    assert (sbb[5] - sbb[2]) == pytest.approx(6.4, abs=0.05)
+
+    mount = cad_lib.multiboard_tile_mount(cols=2, rows=1)
+    assert len(mount.decompose()) == 1
+    mbb = mount.bounding_box()
+    assert (mbb[3] - mbb[0]) == pytest.approx(50.0, abs=0.05)
+    assert (mbb[4] - mbb[1]) == pytest.approx(25.0, abs=0.05)
+
+    mount_stl = tmp_path / "mb_mount.stl"
+    cad_lib.manifold_to_stl(mount, mount_stl)
+    rcpt = bambu_cad_preview.inspect_cad(mount_stl, render_png=False, receipt_path=tmp_path / "mb_rcpt.json")
+    assert rcpt["verdict"] == "PASS", rcpt["blockers"]
+
+
+def test_scaled_with_preserved_hardware_nonuniform_z_and_pause_height() -> None:
+    uncut = m3d.Manifold.cube((40.0, 40.0, 20.0), center=False).translate((-20.0, -20.0, 0.0))
+    mag_cut, mag_meta = cad_lib.magnet_pocket("6x3", method="embed", embed_cover_mm=0.60)
+    # Place magnet feature at anchor (10, 0, 5) on uncut body; non-uniform scale (1.5, 1.25, 2.0)
+    scaled, pauses = cad_lib.scaled_with_preserved_hardware(
+        uncut,
+        (1.5, 1.25, 2.0),
+        [{"cutter": mag_cut, "anchor": (10.0, 0.0, 5.0), "meta": mag_meta}],
+    )
+    bb = scaled.bounding_box()
+    assert (bb[3] - bb[0]) == pytest.approx(60.0, abs=0.05)
+    assert (bb[4] - bb[1]) == pytest.approx(50.0, abs=0.05)
+    assert (bb[5] - bb[2]) == pytest.approx(40.0, abs=0.05)
+
+    # Anchor z=5.0 scaled by 2.0 -> 10.0mm; unscaled embed cavity pause_z_mm=3.75 -> updated pause at 13.75mm
+    assert pauses == [pytest.approx(13.75, abs=1e-3)]
+
+    # Verify exact 1:1 unscaled cavity volume was subtracted (60*50*40 - pi*3.1^2*3.15)
+    expected_cut_vol = mag_cut.volume()
+    assert (60.0 * 50.0 * 40.0 - scaled.volume()) == pytest.approx(expected_cut_vol, rel=0.01)
+
+    # Verify cavity sits at scaled X=15mm, Z in [10.60..13.75], NOT stretched to 6.30mm height
+    probe_inside = m3d.Manifold.cube((2.0, 2.0, 1.0), center=True).translate((15.0, 0.0, 12.0))
+    probe_above = m3d.Manifold.cube((2.0, 2.0, 1.0), center=True).translate((15.0, 0.0, 15.0))
+    assert (scaled ^ probe_inside).volume() == 0.0
+    assert (scaled ^ probe_above).volume() == pytest.approx(4.0, abs=0.05)
+

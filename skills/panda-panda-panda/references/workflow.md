@@ -61,9 +61,18 @@ SCRIPTS_ROOT="${PPP_SCRIPTS_DIR:-${PPP_HOME:-$HOME/.panda-panda-panda}/scripts}"
 python3 "$SCRIPTS_ROOT/bambu_3mf_pack.py" pack \
   --manifest "${PLATE_MANIFEST:?Set PLATE_MANIFEST JSON path}" \
   --output "${PACKED_3MF:?Set PACKED_3MF output path}" \
-  --mode "${PACK_MODE:-art}"
+  --mode "${PACK_MODE:-art}" \
+  --material "${PACK_MATERIAL:-pla}" \
+  --auto-arrange
 
 python3 "$SCRIPTS_ROOT/bambu_3mf_pack.py" audit --input "$PACKED_3MF"
+```
+
+To auto-arrange an existing `.3mf` in XY without changing object order, rotation, Z height, `paint_color`, or `pause_z` metadata (audited before atomic replace), or to score print orientations on a standalone mesh before packing:
+
+```bash
+python3 "$SCRIPTS_ROOT/bambu_3mf_pack.py" auto-layout --input "$PACKED_3MF" --output "$PACKED_3MF"
+python3 "$SCRIPTS_ROOT/bambu_cad_preview.py" orient --input "${PART_MESH:?Set PART_MESH}" --printer "${PANDA_PRINTER:-p2s}"
 ```
 
 For pre-painted `.3mf` models, remap slots in one pass with:

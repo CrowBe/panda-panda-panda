@@ -847,7 +847,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_srv.add_argument("--fn", default="build", help="Function name in --script (default build).")
     p_srv.add_argument(
         "--material",
-        choices=("pla", "petg", "abs", "asa", "pc", "pp", "tpu", "tpu-ams", "pps-cf", "ppa-cf"),
+        choices=tuple(bambu_cad_preview.MATERIAL_SHRINK_FACTOR.keys()),
         default=None,
     )
     p_srv.add_argument("--printer", default=None, help="Target Bambu printer key (e.g. p2s, x1c, p1s, a1_mini, h2d).")

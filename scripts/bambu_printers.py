@@ -748,9 +748,12 @@ def extruder_nozzle_slots(max_counts: Sequence[Any]) -> List[str]:
 
 
 def unprintable_on(nozzle: Nozzle, material: Any) -> bool:
-    """True when Bambu Studio refuses this filament type on this nozzle ('TPU' also covers 'TPU-AMS')."""
+    """True when Bambu Studio refuses this filament type on this nozzle ('TPU' also covers 'TPU-AMS' and 'TPU for AMS')."""
     text = str(material or "").strip().upper()
-    return bool(text) and any(text == m or text.startswith(m + "-") for m in nozzle.unprintable_materials)
+    return bool(text) and any(
+        text == m or text.startswith(m + "-") or text.startswith(m + " ")
+        for m in nozzle.unprintable_materials
+    )
 
 
 def nozzle_for_device_id(printer: PrinterProfile, device_id: Any) -> Optional[Nozzle]:

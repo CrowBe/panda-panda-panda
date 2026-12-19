@@ -695,3 +695,93 @@ def windup_walker_cavity(
         "recommended_max_shell_height_mm": 52.0,
     }
     return cavity, meta
+
+
+def scaled_with_preserved_hardware(
+    uncut_body: m3d.Manifold,
+    scale_xyz: Union[float, Sequence[float]],
+    hardware_features: Sequence[Dict[str, Any]],
+) -> Tuple[m3d.Manifold, List[float]]:
+    """Scale an UNCUT source body while keeping physical hardware cavities at exact 1:1 dimensions.
+
+    `uncut_body` must be the solid body BEFORE any hardware cavities are subtracted (subtracting an unscaled
+    cutter from an already-cut scaled body cannot shrink an enlarged cavity).
+
+    Each item in `hardware_features` is a dict:
+      - `cutter`: unscaled `manifold3d.Manifold` hardware cutter (e.g. from `magnet_pocket()`, `keyhole_hanger()`).
+      - `anchor`: `(x, y, z)` position in the uncut body frame (default `(0, 0, 0)`). Its coordinates are scaled
+        by `(sx, sy, sz)` so the cavity stays proportionally located in the scaled body.
+      - `z_align` (optional): `'anchor'` (default, places cutter at `az * sz`), `'bottom'` (aligns cutter Z=0 to
+        scaled body `z_min`), or `'top'` (aligns cutter top to scaled body `z_max`).
+      - `meta` (optional): metadata dict (e.g. from `magnet_pocket(method='embed')` with `'pause_z_mm'`) or
+        explicit `'pause_z_mm'` float in the cutter's local Z frame.
+
+    Returns `(final_manifold, updated_pause_heights_mm)` with sorted, deduplicated pause heights recomputed for
+    the actual scaled Z placement (handling non-uniform Z scaling accurately).
+    """
+    if uncut_body.is_empty():
+        raise ValueError("uncut_body cannot be empty.")
+
+    if isinstance(scale_xyz, (int, float)) and not isinstance(scale_xyz, bool):
+        sx = sy = sz = float(scale_xyz)
+    elif isinstance(scale_xyz, (tuple, list)) and len(scale_xyz) == 3:
+        sx, sy, sz = (float(scale_xyz[0]), float(scale_xyz[1]), float(scale_xyz[2]))
+    else:
+        raise ValueError(f"scale_xyz must be a positive float or (sx, sy, sz) 3-tuple, got {scale_xyz!r}")
+
+    if not all(math.isfinite(s) and s > 0.0 for s in (sx, sy, sz)):
+        raise ValueError(f"scale_xyz factors must be finite and > 0, got {(sx, sy, sz)!r}")
+
+    scaled_body = uncut_body.scale((sx, sy, sz))
+    body_bb = scaled_body.bounding_box()
+    body_z_min, body_z_max = float(body_bb[2]), float(body_bb[5])
+
+    positioned_cutters: List[m3d.Manifold] = []
+    pause_heights: List[float] = []
+
+    for idx, feat in enumerate(hardware_features):
+        if not isinstance(feat, dict) or not isinstance(feat.get("cutter"), m3d.Manifold):
+            raise ValueError(f"hardware_features[{idx}] must be a dict containing a 'cutter' Manifold.")
+        cutter = feat["cutter"]
+        if cutter.is_empty():
+            raise ValueError(f"hardware_features[{idx}]['cutter'] cannot be empty.")
+
+        raw_anchor = feat.get("anchor", (0.0, 0.0, 0.0))
+        if not isinstance(raw_anchor, (tuple, list)) or len(raw_anchor) != 3:
+            raise ValueError(f"hardware_features[{idx}]['anchor'] must be a 3-tuple (x, y, z), got {raw_anchor!r}")
+        ax, ay, az = float(raw_anchor[0]), float(raw_anchor[1]), float(raw_anchor[2])
+        if not all(math.isfinite(v) for v in (ax, ay, az)):
+            raise ValueError(f"hardware_features[{idx}]['anchor'] coordinates must be finite.")
+
+        px = ax * sx
+        py = ay * sy
+        z_align = str(feat.get("z_align", "anchor")).strip().lower()
+        cbb = cutter.bounding_box()
+        if z_align == "anchor":
+            pz = az * sz
+        elif z_align == "bottom":
+            pz = body_z_min
+        elif z_align == "top":
+            pz = body_z_max - float(cbb[5])
+        else:
+            raise ValueError(f"Unsupported z_align={z_align!r}; expected 'anchor', 'bottom', or 'top'.")
+
+        positioned_cutters.append(cutter.translate((px, py, pz)))
+
+        local_pause = feat.get("pause_z_mm")
+        if local_pause is None and isinstance(feat.get("meta"), dict):
+            local_pause = feat["meta"].get("pause_z_mm")
+        if local_pause is not None:
+            pause_val = float(local_pause)
+            if not math.isfinite(pause_val):
+                raise ValueError(f"hardware_features[{idx}] has non-finite pause_z_mm={local_pause!r}")
+            pause_heights.append(round(pz + pause_val, 3))
+
+    if positioned_cutters:
+        combined = m3d.Manifold.batch_boolean(positioned_cutters, m3d.OpType.Add)
+        result = scaled_body - combined
+    else:
+        result = scaled_body
+
+    return result, sorted(set(pause_heights))
+

@@ -105,6 +105,559 @@ DEFAULT_TEMPLATE_PATH = bambu_printers.template_path(bambu_printers.PRINTERS["p2
 AUTO_PRIME_TOWER_BRIM_MM = 3.0
 MAX_AUTO_FLUSH_MM3 = 900
 DEFAULT_NOZZLE_VOLUME_MM3 = 130.0
+
+# Verified Bambu Studio 2.9.2.62 filament presets (temperatures in C, density in g/cm^3, MVS in mm^3/s, cooling in %).
+MATERIAL_PRESETS: Dict[str, Dict[str, Any]] = {
+    "pla": {
+        "filament_type": "PLA",
+        "settings_prefix": "Bambu PLA Basic",
+        "nozzle_temperature": "220",
+        "nozzle_temperature_initial_layer": "220",
+        "bed_temp": "55",
+        "bed_temp_initial": "55",
+        "filament_density": "1.26",
+        "filament_max_volumetric_speed": "21",
+        "filament_flow_ratio": "0.98",
+        "filament_cost": "15.99",
+        "fan_min_speed": "100",
+        "fan_max_speed": "100",
+        "aux_fan_speed": "70",
+        "overhang_fan_speed": "100",
+        "close_fan_the_first_x_layers": "1",
+        "abrasive": False,
+        "needs_enclosure": False,
+    },
+    "pla-matte": {
+        "filament_type": "PLA",
+        "settings_prefix": "Bambu PLA Matte",
+        "nozzle_temperature": "220",
+        "nozzle_temperature_initial_layer": "220",
+        "bed_temp": "55",
+        "bed_temp_initial": "55",
+        "filament_density": "1.32",
+        "filament_max_volumetric_speed": "22",
+        "filament_flow_ratio": "0.98",
+        "filament_cost": "15.99",
+        "fan_min_speed": "100",
+        "fan_max_speed": "100",
+        "aux_fan_speed": "70",
+        "overhang_fan_speed": "100",
+        "close_fan_the_first_x_layers": "1",
+        "abrasive": False,
+        "needs_enclosure": False,
+    },
+    "pla-silk": {
+        "filament_type": "PLA",
+        "settings_prefix": "Bambu PLA Silk",
+        "nozzle_temperature": "230",
+        "nozzle_temperature_initial_layer": "230",
+        "bed_temp": "55",
+        "bed_temp_initial": "55",
+        "filament_density": "1.32",
+        "filament_max_volumetric_speed": "12",
+        "filament_flow_ratio": "0.98",
+        "filament_cost": "21.99",
+        "fan_min_speed": "100",
+        "fan_max_speed": "100",
+        "aux_fan_speed": "70",
+        "overhang_fan_speed": "100",
+        "close_fan_the_first_x_layers": "1",
+        "abrasive": False,
+        "needs_enclosure": False,
+    },
+    "pla-cf": {
+        "filament_type": "PLA-CF",
+        "settings_prefix": "Bambu PLA-CF",
+        "nozzle_temperature": "230",
+        "nozzle_temperature_initial_layer": "230",
+        "bed_temp": "55",
+        "bed_temp_initial": "55",
+        "filament_density": "1.22",
+        "filament_max_volumetric_speed": "15",
+        "filament_flow_ratio": "0.98",
+        "filament_cost": "31.99",
+        "fan_min_speed": "100",
+        "fan_max_speed": "100",
+        "aux_fan_speed": "0",
+        "overhang_fan_speed": "100",
+        "close_fan_the_first_x_layers": "1",
+        "abrasive": True,
+        "needs_enclosure": False,
+    },
+    "petg-hf": {
+        "filament_type": "PETG",
+        "settings_prefix": "Bambu PETG HF",
+        "nozzle_temperature": "245",
+        "nozzle_temperature_initial_layer": "230",
+        "bed_temp": "70",
+        "bed_temp_initial": "70",
+        "filament_density": "1.28",
+        "filament_max_volumetric_speed": "21",
+        "filament_flow_ratio": "0.95",
+        "filament_cost": "15.99",
+        "fan_min_speed": "20",
+        "fan_max_speed": "40",
+        "aux_fan_speed": "0",
+        "overhang_fan_speed": "100",
+        "close_fan_the_first_x_layers": "3",
+        "abrasive": False,
+        "needs_enclosure": False,
+    },
+    "petg": {
+        "filament_type": "PETG",
+        "settings_prefix": "Bambu PETG Basic",
+        "nozzle_temperature": "255",
+        "nozzle_temperature_initial_layer": "245",
+        "bed_temp": "70",
+        "bed_temp_initial": "70",
+        "filament_density": "1.25",
+        "filament_max_volumetric_speed": "15",
+        "filament_flow_ratio": "0.95",
+        "filament_cost": "13.99",
+        "fan_min_speed": "20",
+        "fan_max_speed": "40",
+        "aux_fan_speed": "0",
+        "overhang_fan_speed": "50",
+        "close_fan_the_first_x_layers": "3",
+        "abrasive": False,
+        "needs_enclosure": False,
+    },
+    "petg-cf": {
+        "filament_type": "PETG-CF",
+        "settings_prefix": "Bambu PETG-CF",
+        "nozzle_temperature": "255",
+        "nozzle_temperature_initial_layer": "255",
+        "bed_temp": "70",
+        "bed_temp_initial": "70",
+        "filament_density": "1.25",
+        "filament_max_volumetric_speed": "11.5",
+        "filament_flow_ratio": "0.95",
+        "filament_cost": "31.99",
+        "fan_min_speed": "5",
+        "fan_max_speed": "40",
+        "aux_fan_speed": "0",
+        "overhang_fan_speed": "100",
+        "close_fan_the_first_x_layers": "3",
+        "abrasive": True,
+        "needs_enclosure": False,
+    },
+    "abs": {
+        "filament_type": "ABS",
+        "settings_prefix": "Bambu ABS",
+        "nozzle_temperature": "270",
+        "nozzle_temperature_initial_layer": "260",
+        "bed_temp": "90",
+        "bed_temp_initial": "90",
+        "filament_density": "1.04",
+        "filament_max_volumetric_speed": "16",
+        "filament_flow_ratio": "0.95",
+        "filament_cost": "15.99",
+        "fan_min_speed": "10",
+        "fan_max_speed": "60",
+        "aux_fan_speed": "0",
+        "overhang_fan_speed": "80",
+        "close_fan_the_first_x_layers": "3",
+        "abrasive": False,
+        "needs_enclosure": True,
+    },
+    "asa": {
+        "filament_type": "ASA",
+        "settings_prefix": "Bambu ASA",
+        "nozzle_temperature": "270",
+        "nozzle_temperature_initial_layer": "270",
+        "bed_temp": "100",
+        "bed_temp_initial": "100",
+        "filament_density": "1.05",
+        "filament_max_volumetric_speed": "18",
+        "filament_flow_ratio": "0.95",
+        "filament_cost": "26.99",
+        "fan_min_speed": "25",
+        "fan_max_speed": "35",
+        "aux_fan_speed": "0",
+        "overhang_fan_speed": "80",
+        "close_fan_the_first_x_layers": "3",
+        "abrasive": False,
+        "needs_enclosure": True,
+    },
+    "tpu": {
+        "filament_type": "TPU",
+        "settings_prefix": "Bambu TPU 95A HF",
+        "nozzle_temperature": "230",
+        "nozzle_temperature_initial_layer": "230",
+        "bed_temp": "35",
+        "bed_temp_initial": "35",
+        "filament_density": "1.22",
+        "filament_max_volumetric_speed": "12",
+        "filament_flow_ratio": "1",
+        "filament_cost": "38.99",
+        "fan_min_speed": "100",
+        "fan_max_speed": "100",
+        "aux_fan_speed": "70",
+        "overhang_fan_speed": "100",
+        "close_fan_the_first_x_layers": "1",
+        "abrasive": False,
+        "needs_enclosure": False,
+    },
+    "tpu-ams": {
+        "filament_type": "TPU-AMS",
+        "settings_prefix": "Bambu TPU for AMS",
+        "nozzle_temperature": "230",
+        "nozzle_temperature_initial_layer": "230",
+        "bed_temp": "35",
+        "bed_temp_initial": "35",
+        "filament_density": "1.26",
+        "filament_max_volumetric_speed": "18",
+        "filament_flow_ratio": "0.97",
+        "filament_cost": "34.99",
+        "fan_min_speed": "20",
+        "fan_max_speed": "40",
+        "aux_fan_speed": "70",
+        "overhang_fan_speed": "100",
+        "close_fan_the_first_x_layers": "1",
+        "abrasive": False,
+        "needs_enclosure": False,
+    },
+    "pc": {
+        "filament_type": "PC",
+        "settings_prefix": "Bambu PC",
+        "nozzle_temperature": "280",
+        "nozzle_temperature_initial_layer": "270",
+        "bed_temp": "110",
+        "bed_temp_initial": "110",
+        "filament_density": "1.185",
+        "filament_max_volumetric_speed": "18",
+        "filament_flow_ratio": "0.94",
+        "filament_cost": "36.99",
+        "fan_min_speed": "10",
+        "fan_max_speed": "40",
+        "aux_fan_speed": "0",
+        "overhang_fan_speed": "60",
+        "close_fan_the_first_x_layers": "3",
+        "abrasive": False,
+        "needs_enclosure": True,
+    },
+    "pp": {
+        "filament_type": "PP",
+        "settings_prefix": "Generic PP",
+        "nozzle_temperature": "230",
+        "nozzle_temperature_initial_layer": "230",
+        "bed_temp": "85",
+        "bed_temp_initial": "85",
+        "filament_density": "0.90",
+        "filament_max_volumetric_speed": "12",
+        "filament_flow_ratio": "0.98",
+        "filament_cost": "45.00",
+        "fan_min_speed": "20",
+        "fan_max_speed": "40",
+        "aux_fan_speed": "0",
+        "overhang_fan_speed": "50",
+        "close_fan_the_first_x_layers": "3",
+        "abrasive": False,
+        "needs_enclosure": True,
+    },
+    "pa-cf": {
+        "filament_type": "PA-CF",
+        "settings_prefix": "Bambu PA6-CF",
+        "nozzle_temperature": "275",
+        "nozzle_temperature_initial_layer": "275",
+        "bed_temp": "100",
+        "bed_temp_initial": "100",
+        "filament_density": "1.09",
+        "filament_max_volumetric_speed": "8",
+        "filament_flow_ratio": "0.96",
+        "filament_cost": "79.99",
+        "fan_min_speed": "10",
+        "fan_max_speed": "30",
+        "aux_fan_speed": "0",
+        "overhang_fan_speed": "40",
+        "close_fan_the_first_x_layers": "3",
+        "abrasive": True,
+        "needs_enclosure": True,
+    },
+    "paht-cf": {
+        "filament_type": "PA-CF",
+        "settings_prefix": "Bambu PAHT-CF",
+        "nozzle_temperature": "290",
+        "nozzle_temperature_initial_layer": "290",
+        "bed_temp": "100",
+        "bed_temp_initial": "100",
+        "filament_density": "1.06",
+        "filament_max_volumetric_speed": "8",
+        "filament_flow_ratio": "0.96",
+        "filament_cost": "91.99",
+        "fan_min_speed": "10",
+        "fan_max_speed": "30",
+        "aux_fan_speed": "0",
+        "overhang_fan_speed": "40",
+        "close_fan_the_first_x_layers": "3",
+        "abrasive": True,
+        "needs_enclosure": True,
+    },
+    "ppa-cf": {
+        "filament_type": "PPA-CF",
+        "settings_prefix": "Bambu PPA-CF",
+        "nozzle_temperature": "290",
+        "nozzle_temperature_initial_layer": "290",
+        "bed_temp": "100",
+        "bed_temp_initial": "100",
+        "filament_density": "1.17",
+        "filament_max_volumetric_speed": "8",
+        "filament_flow_ratio": "0.96",
+        "filament_cost": "195.99",
+        "fan_min_speed": "10",
+        "fan_max_speed": "30",
+        "aux_fan_speed": "0",
+        "overhang_fan_speed": "40",
+        "close_fan_the_first_x_layers": "3",
+        "abrasive": True,
+        "needs_enclosure": True,
+    },
+    "pps-cf": {
+        "filament_type": "PPS-CF",
+        "settings_prefix": "Bambu PPS-CF",
+        "nozzle_temperature": "320",
+        "nozzle_temperature_initial_layer": "320",
+        "bed_temp": "110",
+        "bed_temp_initial": "110",
+        "filament_density": "1.28",
+        "filament_max_volumetric_speed": "6",
+        "filament_flow_ratio": "0.96",
+        "filament_cost": "129.99",
+        "fan_min_speed": "10",
+        "fan_max_speed": "30",
+        "aux_fan_speed": "0",
+        "overhang_fan_speed": "40",
+        "close_fan_the_first_x_layers": "3",
+        "abrasive": True,
+        "needs_enclosure": True,
+    },
+    "support-pla": {
+        "filament_type": "PLA",
+        "settings_prefix": "Bambu Support For PLA",
+        "nozzle_temperature": "220",
+        "nozzle_temperature_initial_layer": "220",
+        "bed_temp": "55",
+        "bed_temp_initial": "55",
+        "filament_density": "1.30",
+        "filament_max_volumetric_speed": "12",
+        "filament_flow_ratio": "1",
+        "filament_cost": "39.98",
+        "fan_min_speed": "100",
+        "fan_max_speed": "100",
+        "aux_fan_speed": "70",
+        "overhang_fan_speed": "100",
+        "close_fan_the_first_x_layers": "1",
+        "abrasive": False,
+        "needs_enclosure": False,
+    },
+}
+
+MATERIAL_CLI_CHOICES = tuple(MATERIAL_PRESETS.keys())
+
+
+class AutoArrangeError(ValueError):
+    """Raised when objects cannot fit onto a single plate (oversized part or multi-plate overflow)."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        oversized_objects: Optional[List[Dict[str, Any]]] = None,
+        multi_plate_split: Optional[List[Dict[str, Any]]] = None,
+    ) -> None:
+        super().__init__(message)
+        self.oversized_objects = list(oversized_objects or [])
+        self.multi_plate_split = list(multi_plate_split or [])
+
+
+def _normalize_material_preset_key(raw: Any) -> Optional[str]:
+    text = str(raw or "").strip().lower().replace("_", "-")
+    text = re.sub(r"\s+", "-", text)
+    if not text:
+        return None
+    if text in MATERIAL_PRESETS:
+        return text
+    if "support" in text and "pla" in text:
+        return "support-pla"
+    if text.startswith("pla-matte"):
+        return "pla-matte"
+    if text.startswith("pla-silk"):
+        return "pla-silk"
+    if text.startswith("pla-cf"):
+        return "pla-cf"
+    if text.startswith("petg-hf"):
+        return "petg-hf"
+    if text.startswith("petg-cf"):
+        return "petg-cf"
+    if text.startswith("petg"):
+        return "petg"
+    if text.startswith("tpu-ams") or "tpu-for-ams" in text:
+        return "tpu-ams"
+    if text.startswith("tpu"):
+        return "tpu"
+    if text.startswith("paht-cf"):
+        return "paht-cf"
+    if text.startswith("ppa-cf"):
+        return "ppa-cf"
+    if text.startswith("pps-cf"):
+        return "pps-cf"
+    if text.startswith("pa-cf") or text.startswith("pa6-cf"):
+        return "pa-cf"
+    if text.startswith("abs"):
+        return "abs"
+    if text.startswith("asa"):
+        return "asa"
+    if text.startswith("pc"):
+        return "pc"
+    if text == "pp" or text.startswith("pp-"):
+        return "pp"
+    if text.startswith("pla"):
+        return "pla"
+    return None
+
+
+def _is_abrasive_material(raw: Any) -> bool:
+    key = _normalize_material_preset_key(raw)
+    if key and MATERIAL_PRESETS[key].get("abrasive"):
+        return True
+    upper = str(raw or "").strip().upper()
+    return any(tok in upper for tok in ("-CF", "-GF", "GLOW", "CARBON", "GLASS"))
+
+
+def _needs_enclosure_material(raw: Any) -> bool:
+    key = _normalize_material_preset_key(raw)
+    if key and MATERIAL_PRESETS[key].get("needs_enclosure"):
+        return True
+    upper = str(raw or "").strip().upper()
+    return upper in ("ABS", "ASA", "PC", "PP", "PA", "PA-CF", "PAHT-CF", "PPA-CF", "PPS-CF")
+
+
+def _set_per_filament_slot_value(proj: Dict[str, Any], key: str, slot_idx: int, n_fil: int, value: str) -> None:
+    """Update one 0-based filament slot across a per-filament array using its dynamic per-key stride."""
+    arr = proj.get(key)
+    if not isinstance(arr, list) or n_fil <= 0 or len(arr) < n_fil or len(arr) % n_fil != 0:
+        return
+    stride = len(arr) // n_fil
+    start = slot_idx * stride
+    for sub in range(stride):
+        arr[start + sub] = value
+
+
+def _apply_material_presets(
+    proj: Dict[str, Any],
+    profile: bambu_printers.PrinterProfile,
+    material: str,
+    *,
+    slot_materials: Optional[Mapping[int, str]] = None,
+    explicit_overrides: Optional[Mapping[str, Any]] = None,
+    filaments_used: Optional[Sequence[int]] = None,
+) -> List[str]:
+    """Apply verified material preset parameters per slot using each key's actual template stride.
+
+    Enforces 0.2 mm abrasive blocking and emits open-frame enclosure advisories.
+    """
+    notes: List[str] = []
+    overrides = set(explicit_overrides or ())
+    colors = proj.get("filament_colour")
+    n_fil = len(colors) if isinstance(colors, list) and colors else profile.template_filaments
+    default_key = _normalize_material_preset_key(material) or "pla"
+    per_slot: Dict[int, str] = {}
+    for k, v in (slot_materials or {}).items():
+        mk = _normalize_material_preset_key(v)
+        if mk:
+            per_slot[int(k)] = mk
+
+    should_mutate = default_key != "pla" or bool(per_slot)
+    applied_labels: List[str] = []
+    if should_mutate and n_fil > 0:
+        bed_keys_normal = ("textured_plate_temp", "cool_plate_temp", "eng_plate_temp", "hot_plate_temp")
+        bed_keys_init = (
+            "textured_plate_temp_initial_layer",
+            "cool_plate_temp_initial_layer",
+            "eng_plate_temp_initial_layer",
+            "hot_plate_temp_initial_layer",
+        )
+        for slot_idx in range(n_fil):
+            slot_num = slot_idx + 1
+            mkey = per_slot.get(slot_num, default_key)
+            spec = MATERIAL_PRESETS[mkey]
+            if "filament_type" not in overrides:
+                _set_per_filament_slot_value(proj, "filament_type", slot_idx, n_fil, spec["filament_type"])
+            if "nozzle_temperature" not in overrides:
+                _set_per_filament_slot_value(proj, "nozzle_temperature", slot_idx, n_fil, spec["nozzle_temperature"])
+            if "nozzle_temperature_initial_layer" not in overrides:
+                _set_per_filament_slot_value(
+                    proj, "nozzle_temperature_initial_layer", slot_idx, n_fil, spec["nozzle_temperature_initial_layer"]
+                )
+            for bk in bed_keys_normal:
+                if bk not in overrides:
+                    _set_per_filament_slot_value(proj, bk, slot_idx, n_fil, spec["bed_temp"])
+            for bk in bed_keys_init:
+                if bk not in overrides:
+                    _set_per_filament_slot_value(proj, bk, slot_idx, n_fil, spec["bed_temp_initial"])
+            if "filament_density" not in overrides:
+                _set_per_filament_slot_value(proj, "filament_density", slot_idx, n_fil, spec["filament_density"])
+            if "filament_max_volumetric_speed" not in overrides:
+                _set_per_filament_slot_value(
+                    proj, "filament_max_volumetric_speed", slot_idx, n_fil, spec["filament_max_volumetric_speed"]
+                )
+            if "filament_flow_ratio" not in overrides:
+                _set_per_filament_slot_value(proj, "filament_flow_ratio", slot_idx, n_fil, spec["filament_flow_ratio"])
+            if "filament_cost" not in overrides:
+                _set_per_filament_slot_value(proj, "filament_cost", slot_idx, n_fil, spec["filament_cost"])
+            if "fan_min_speed" not in overrides:
+                _set_per_filament_slot_value(proj, "fan_min_speed", slot_idx, n_fil, spec["fan_min_speed"])
+            if "fan_max_speed" not in overrides:
+                _set_per_filament_slot_value(proj, "fan_max_speed", slot_idx, n_fil, spec["fan_max_speed"])
+            if "additional_cooling_fan_speed" not in overrides:
+                _set_per_filament_slot_value(proj, "additional_cooling_fan_speed", slot_idx, n_fil, spec["aux_fan_speed"])
+            if "optional_cooling_fan_speed" not in overrides:
+                _set_per_filament_slot_value(proj, "optional_cooling_fan_speed", slot_idx, n_fil, spec["aux_fan_speed"])
+            if "overhang_fan_speed" not in overrides:
+                _set_per_filament_slot_value(proj, "overhang_fan_speed", slot_idx, n_fil, spec["overhang_fan_speed"])
+            if "close_fan_the_first_x_layers" not in overrides:
+                _set_per_filament_slot_value(
+                    proj, "close_fan_the_first_x_layers", slot_idx, n_fil, spec["close_fan_the_first_x_layers"]
+                )
+            if "filament_settings_id" not in overrides:
+                fsids = proj.get("filament_settings_id")
+                if isinstance(fsids, list) and len(fsids) >= n_fil and len(fsids) % n_fil == 0:
+                    stride = len(fsids) // n_fil
+                    for sub in range(stride):
+                        cur = str(fsids[slot_idx * stride + sub] or "")
+                        if " @BBL " in cur:
+                            suffix = cur.split(" @BBL ", 1)[1]
+                            fsids[slot_idx * stride + sub] = f"{spec['settings_prefix']} @BBL {suffix}"
+                        else:
+                            fsids[slot_idx * stride + sub] = spec["settings_prefix"]
+            if filaments_used is None or slot_num in filaments_used:
+                applied_labels.append(f"slot {slot_num}={spec['settings_prefix']} ({spec['nozzle_temperature']}C/{spec['bed_temp']}C)")
+        if applied_labels:
+            notes.append("material presets applied: " + ", ".join(applied_labels))
+
+    # Enforce 0.2 mm abrasive gate and open-frame enclosure advisory across used slots.
+    check_slots = sorted(filaments_used) if filaments_used else list(range(1, n_fil + 1))
+    abrasive_hits: List[str] = []
+    enclosure_hits: List[str] = []
+    for slot_num in check_slots:
+        mkey = per_slot.get(slot_num, default_key)
+        proj_ft = _project_filament_type(proj, slot_num)
+        if _is_abrasive_material(mkey) or _is_abrasive_material(proj_ft):
+            abrasive_hits.append(f"slot {slot_num} ({(proj_ft or mkey).upper()})")
+        if _needs_enclosure_material(mkey) or _needs_enclosure_material(proj_ft):
+            enclosure_hits.append(f"slot {slot_num} ({(proj_ft or mkey).upper()})")
+
+    if profile.nozzle_mm == "0.2" and abrasive_hits:
+        raise ValueError(
+            f"Abrasive fiber/filled filament {', '.join(abrasive_hits)} cannot be printed on a 0.2 mm nozzle "
+            f"({profile.label}, high clog risk); switch to a 0.4 mm+ hardened nozzle."
+        )
+    if not profile.enclosed and enclosure_hits:
+        notes.append(
+            f"WARNING: {', '.join(enclosure_hits)} requires an enclosed chamber, but {profile.name} is open-frame "
+            "(high warp/delamination risk and fumes; use an enclosed printer like P1S/P2S/X1C/H2S/H2D/H2C or draft shield)."
+        )
+    return notes
 NPY_DTYPE_MAP = {
     "f4": "f",
     "f8": "d",
@@ -999,6 +1552,22 @@ def audit_3mf(
                 "will show concentric bullseye stair-stepping. Use <=0.16mm (or 0.08mm HueForge) for detailed art."
             )
 
+        # 4c. Material safety gates: abrasive filaments on 0.2mm nozzle (blocker) and high-warp on open-frame (warning)
+        for slot in filaments_used:
+            ftype = _project_filament_type(proj, slot)
+            if not ftype:
+                continue
+            if profile.nozzle_mm == "0.2" and _is_abrasive_material(ftype):
+                errors.append(
+                    f"Filament slot {slot} ({ftype}) is abrasive and blocked on a 0.2 mm nozzle ({profile.label}); "
+                    "use a >=0.4 mm hardened nozzle."
+                )
+            if not profile.enclosed and _needs_enclosure_material(ftype):
+                warnings.append(
+                    f"Filament slot {slot} ({ftype}) is a high-warp/chamber material on open-frame {profile.name}; "
+                    "warping or layer splitting is likely without an enclosure."
+                )
+
         # 5. Bed bounds + pairwise XY collision + Prime Tower reserve check
         if "3D/3dmodel.model" in names:
             bboxes, unresolved_refs = _extract_object_bboxes_from_3mf(zf)
@@ -1492,6 +2061,467 @@ def _compute_pause_layers(pause_z_mm: Sequence[float], initial_layer_h: float, l
     return layers
 
 
+def _parse_affine_3x4(transform_str: str) -> Tuple[List[float], float, float, float]:
+    """Parse a 3MF 12-float 3x4 affine string into (9-float linear 3x3, tx, ty, tz)."""
+    vals = [float(x) for x in str(transform_str or "1 0 0 0 1 0 0 0 1 0 0 0").split()]
+    if len(vals) != 12:
+        raise ValueError(f"Expected 12 floats in 3MF transform, got {len(vals)}: {transform_str!r}")
+    return vals[:9], vals[9], vals[10], vals[11]
+
+
+def _replace_affine_xy(transform_str: str, tx: float, ty: float) -> str:
+    """Replace ONLY the X and Y translation tokens of a 12-token 3MF transform, preserving rotation/scale/Z verbatim."""
+    tokens = str(transform_str or "1 0 0 0 1 0 0 0 1 0 0 0").split()
+    if len(tokens) != 12:
+        raise ValueError(f"Expected 12 floats in 3MF transform, got {len(tokens)}: {transform_str!r}")
+    out = list(tokens)
+    out[9] = f"{round(float(tx), 3):.3f}"
+    out[10] = f"{round(float(ty), 3):.3f}"
+    return " ".join(out)
+
+
+_STALE_SLICE_MEMBER_RE = re.compile(
+    r"^Metadata/(?:"
+    r"slice_info\.config"
+    r"|plate_\d+\.(?:gcode(?:\.md5)?|png|json)"
+    r"|plate_no_light_\d+\.png"
+    r"|top_\d+\.png"
+    r"|pick_\d+\.png"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def _rotated_xy_bounds(
+    verts: Sequence[Tuple[float, float, float]],
+    mat9: Sequence[float],
+) -> Tuple[float, float, float, float]:
+    """Return (x_min, x_max, y_min, y_max) after applying ONLY the 3x3 rotation/scale (zero XY translation)."""
+    m00, m01, m02, m10, m11, m12, _m20, _m21, _m22 = mat9
+    xs = [x * m00 + y * m10 + z * _m20 for x, y, z in verts]
+    ys = [x * m01 + y * m11 + z * _m21 for x, y, z in verts]
+    return min(xs), max(xs), min(ys), max(ys)
+
+
+def _rects_overlap(
+    a: Tuple[float, float, float, float],
+    b: Tuple[float, float, float, float],
+    gap: float = 0.0,
+) -> bool:
+    """True when axis-aligned rectangles `a` and `b` overlap or come closer than `gap` mm on both axes."""
+    ox = min(a[2], b[2]) - max(a[0], b[0])
+    oy = min(a[3], b[3]) - max(a[1], b[1])
+    return ox > -gap + 1e-6 and oy > -gap + 1e-6
+
+
+def _place_single_item(
+    w: float,
+    h: float,
+    domain: Tuple[float, float, float, float],
+    obstacles: Sequence[Tuple[float, float, float, float]],
+    placed: Sequence[Tuple[float, float, float, float]],
+    min_gap_mm: float,
+) -> Optional[Tuple[float, float]]:
+    """Find the lowest-Y then lowest-X valid bottom-left corner `(px, py)` for a `w x h` box."""
+    dx0, dy0, dx1, dy1 = domain
+    if w > (dx1 - dx0) + 1e-6 or h > (dy1 - dy0) + 1e-6:
+        return None
+
+    cand_xs = {round(dx0, 4)}
+    cand_ys = {round(dy0, 4)}
+    for ox0, oy0, ox1, oy1 in obstacles:
+        cand_xs.add(round(ox1, 4))
+        cand_xs.add(round(ox0 - w, 4))
+        cand_ys.add(round(oy1, 4))
+        cand_ys.add(round(oy0 - h, 4))
+    for px0, py0, px1, py1 in placed:
+        cand_xs.add(round(px1 + min_gap_mm, 4))
+        cand_xs.add(round(px0 - min_gap_mm - w, 4))
+        cand_ys.add(round(py1 + min_gap_mm, 4))
+        cand_ys.add(round(py0 - min_gap_mm - h, 4))
+
+    xs = sorted(x for x in cand_xs if dx0 - 1e-6 <= x <= dx1 - w + 1e-6)
+    ys = sorted(y for y in cand_ys if dy0 - 1e-6 <= y <= dy1 - h + 1e-6)
+
+    for py in ys:
+        y_clamped = max(dy0, min(py, dy1 - h))
+        for px in xs:
+            x_clamped = max(dx0, min(px, dx1 - w))
+            box = (x_clamped, y_clamped, x_clamped + w, y_clamped + h)
+            if any(_rects_overlap(box, obs, gap=0.0) for obs in obstacles):
+                continue
+            if any(_rects_overlap(box, other, gap=min_gap_mm) for other in placed):
+                continue
+            return round(x_clamped, 3), round(y_clamped, 3)
+    return None
+
+
+def auto_arrange_boxes(
+    items: Sequence[Mapping[str, Any]],
+    *,
+    domain: Tuple[float, float, float, float],
+    obstacles: Sequence[Tuple[float, float, float, float]],
+    min_gap_mm: float = DEFAULT_MIN_GAP_MM,
+) -> Dict[str, Any]:
+    """Deterministically pack 2D item footprints into `domain` avoiding `obstacles` with >= `min_gap_mm` clearance.
+
+    Each item must provide `index`, `name`, `rot_x_min`, `rot_x_max`, `rot_y_min`, `rot_y_max`.
+    Distinguishes individually oversized items (cannot fit even alone) from genuine multi-plate overflow.
+    Returns placements indexed by original `index`.
+    """
+    if min_gap_mm < 0.0:
+        raise ValueError(f"min_gap_mm must be >= 0, got {min_gap_mm}")
+
+    oversized: List[Dict[str, Any]] = []
+    sized_items: List[Dict[str, Any]] = []
+    for it in items:
+        w = float(it["rot_x_max"]) - float(it["rot_x_min"])
+        h = float(it["rot_y_max"]) - float(it["rot_y_min"])
+        rec = {**dict(it), "width": w, "height": h}
+        solo_pos = _place_single_item(w, h, domain, obstacles, (), min_gap_mm)
+        if solo_pos is None:
+            oversized.append(
+                {
+                    "index": rec["index"],
+                    "name": rec["name"],
+                    "width_mm": round(w, 2),
+                    "height_mm": round(h, 2),
+                    "reason": (
+                        f"Object {rec['name']!r} ({w:.1f}x{h:.1f}mm) cannot fit alone within buildable domain "
+                        f"X=[{domain[0]:.1f}..{domain[2]:.1f}], Y=[{domain[1]:.1f}..{domain[3]:.1f}] "
+                        "after reserving prime tower and bed exclusion zones."
+                    ),
+                }
+            )
+        sized_items.append(rec)
+
+    if oversized:
+        raise AutoArrangeError(
+            "One or more objects exceed the available buildable area on a single plate: "
+            + "; ".join(o["reason"] for o in oversized),
+            oversized_objects=oversized,
+        )
+
+    # Sort largest footprints first for compact placement, while preserving original object indices in output.
+    order = sorted(
+        sized_items,
+        key=lambda r: (-max(r["width"], r["height"]), -(r["width"] * r["height"]), int(r["index"])),
+    )
+
+    plates: List[List[Dict[str, Any]]] = []
+    remaining = list(order)
+    while remaining:
+        placed_rects: List[Tuple[float, float, float, float]] = []
+        plate_items: List[Dict[str, Any]] = []
+        next_remaining: List[Dict[str, Any]] = []
+        for rec in remaining:
+            pos = _place_single_item(rec["width"], rec["height"], domain, obstacles, placed_rects, min_gap_mm)
+            if pos is None:
+                next_remaining.append(rec)
+                continue
+            px, py = pos
+            placed_rects.append((px, py, px + rec["width"], py + rec["height"]))
+            tx = round(px - float(rec["rot_x_min"]), 3)
+            ty = round(py - float(rec["rot_y_min"]), 3)
+            plate_items.append(
+                {
+                    "index": rec["index"],
+                    "name": rec["name"],
+                    "tx": tx,
+                    "ty": ty,
+                    "x_min": round(px, 2),
+                    "x_max": round(px + rec["width"], 2),
+                    "y_min": round(py, 2),
+                    "y_max": round(py + rec["height"], 2),
+                }
+            )
+        if not plate_items:
+            # Defensive guard against infinite loops (unreachable since solo fit was checked above).
+            raise AutoArrangeError("Auto-arrangement could not place remaining objects.", oversized_objects=next_remaining)
+        plates.append(plate_items)
+        remaining = next_remaining
+
+    if len(plates) > 1:
+        split_plan = [
+            {
+                "plate": p_idx + 1,
+                "object_count": len(p_items),
+                "objects": [item["name"] for item in sorted(p_items, key=lambda x: int(x["index"]))],
+            }
+            for p_idx, p_items in enumerate(plates)
+        ]
+        raise AutoArrangeError(
+            f"Plate overflow: {len(items)} objects require {len(plates)} plates with min_gap={min_gap_mm:g}mm "
+            "after reserving prime tower and bed exclusion zones. Split objects across plates using multi_plate_split.",
+            multi_plate_split=split_plan,
+        )
+
+    ordered_placements = sorted(plates[0], key=lambda x: int(x["index"]))
+    return {
+        "placements": ordered_placements,
+        "by_index": {int(p["index"]): p for p in ordered_placements},
+        "domain": [round(v, 2) for v in domain],
+        "obstacle_count": len(obstacles),
+    }
+
+
+def _build_layout_domain_and_obstacles(
+    profile: bambu_printers.PrinterProfile,
+    proj: Mapping[str, Any],
+    *,
+    is_multicolor: bool,
+    busiest_layer: int,
+    nozzles_used: Sequence[int],
+    nozzles_pinned: bool,
+    min_gap_mm: float,
+) -> Tuple[Tuple[float, float, float, float], List[Tuple[float, float, float, float]]]:
+    """Compute the buildable XY domain and reserved obstacle boxes (grown prime tower + cutter keepouts)."""
+    bed_x, bed_y, _ = profile.bed_mm
+    brim_type = str(proj.get("brim_type") or "no_brim").strip().lower()
+    brim_mm = _first_float(proj.get("brim_width"), 0.0) if brim_type != "no_brim" else 0.0
+    brim_mm = max(0.0, brim_mm)
+    margin = max(2.0, brim_mm)
+
+    if profile.is_multi_nozzle:
+        if nozzles_pinned and nozzles_used:
+            reach_box = bambu_printers.reach(profile, nozzles_used)
+        else:
+            reach_box = bambu_printers.reach(profile)
+        dom_x0 = max(margin, float(reach_box["x_min"]))
+        dom_x1 = min(bed_x - margin, float(reach_box["x_max"]))
+    else:
+        dom_x0 = margin
+        dom_x1 = bed_x - margin
+    domain = (dom_x0, margin, dom_x1, bed_y - margin)
+
+    obstacles: List[Tuple[float, float, float, float]] = []
+    for zx0, zy0, zx1, zy1 in profile.bed_exclude_zones:
+        obstacles.append((zx0 - brim_mm, zy0 - brim_mm, zx1 + brim_mm, zy1 + brim_mm))
+
+    if is_multicolor:
+        base_tower = _extract_prime_tower_bbox(proj, profile)
+        grown_tower = _extract_prime_tower_bbox(proj, profile, max(busiest_layer, 2))
+        tower = grown_tower or base_tower
+        if tower is not None:
+            tx0 = min(tower["x_min"], base_tower["x_min"]) if base_tower else tower["x_min"]
+            ty0 = min(tower["y_min"], base_tower["y_min"]) if base_tower else tower["y_min"]
+            tx1 = max(tower["x_max"], base_tower["x_max"]) if base_tower else tower["x_max"]
+            ty1 = max(tower["y_max"], base_tower["y_max"]) if base_tower else tower["y_max"]
+            pad = max(min_gap_mm, brim_mm)
+            obstacles.append((tx0 - pad, ty0 - pad, tx1 + pad, ty1 + pad))
+
+    return domain, obstacles
+
+
+def auto_layout_3mf(
+    src_3mf: Path,
+    dst_3mf: Path,
+    *,
+    min_gap_mm: float = DEFAULT_MIN_GAP_MM,
+    printer: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Auto-arrange objects in an existing .3mf, mutating ONLY XY translations and auditing before atomic replace."""
+    if not src_3mf.is_file():
+        raise FileNotFoundError(f"Source .3mf not found: {src_3mf}")
+
+    with zipfile.ZipFile(src_3mf, "r") as zin:
+        names = set(zin.namelist())
+        if "3D/3dmodel.model" not in names or "Metadata/project_settings.config" not in names:
+            raise ValueError(f"Archive {src_3mf.name} is missing 3D/3dmodel.model or Metadata/project_settings.config")
+        proj = json.loads(zin.read("Metadata/project_settings.config").decode("utf-8"))
+        profile = bambu_printers.get_printer(printer) if printer else bambu_printers.printer_from_project(proj)
+        if profile is None:
+            raise ValueError("Unable to identify target Bambu printer from .3mf; pass --printer.")
+        declared_nozzle = bambu_printers.project_nozzle(proj)
+        if declared_nozzle is not None:
+            profile = bambu_printers.with_nozzle(profile, declared_nozzle)
+
+        ms_root: Optional[ET.Element] = None
+        if "Metadata/model_settings.config" in names:
+            ms_root = ET.fromstring(zin.read("Metadata/model_settings.config"))
+
+        ns_core = "{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}"
+        ns_prod = "{http://schemas.microsoft.com/3dmanufacturing/production/2015/06}"
+        root_xml_bytes = zin.read("3D/3dmodel.model")
+        root_tree = ET.fromstring(root_xml_bytes)
+
+        # Collect per-object local vertices before item transform, preserving all nested component transforms.
+        model_objects: Dict[Tuple[str, str], ET.Element] = {}
+        meshes: Dict[Tuple[str, str], List[Tuple[float, float, float]]] = {}
+        for fname in sorted(names):
+            if not fname.endswith(".model"):
+                continue
+            tree = root_tree if fname == "3D/3dmodel.model" else ET.fromstring(zin.read(fname))
+            for obj in tree.findall(f".//{ns_core}object"):
+                cid = obj.attrib.get("id", "")
+                model_objects[(fname, cid)] = obj
+                mesh = obj.find(f"{ns_core}mesh")
+                if mesh is not None:
+                    pts = [(float(v.attrib["x"]), float(v.attrib["y"]), float(v.attrib["z"])) for v in mesh.iter(f"{ns_core}vertex")]
+                    if pts:
+                        meshes[(fname, cid)] = pts
+
+        def _collect_local_verts(mpath: str, cid: str, visited: FrozenSet[Tuple[str, str]]) -> List[Tuple[float, float, float]]:
+            norm = mpath.lstrip("/")
+            key = (norm, cid)
+            if key in visited:
+                return []
+            el = model_objects.get(key)
+            if el is None:
+                return []
+            out: List[Tuple[float, float, float]] = list(meshes.get(key) or ())
+            nxt = visited | {key}
+            comps = el.find(f"{ns_core}components")
+            if comps is not None:
+                for comp in comps.findall(f"{ns_core}component"):
+                    cp = comp.attrib.get(f"{ns_prod}path") or comp.attrib.get("path") or norm
+                    coid = comp.attrib.get("objectid", "")
+                    ctf = comp.attrib.get("transform", "1 0 0 0 1 0 0 0 1 0 0 0")
+                    sub_v = _collect_local_verts(cp, coid, nxt)
+                    if sub_v:
+                        out.extend(_apply_affine_3x4(sub_v, ctf))
+            return out
+
+        build_items = root_tree.findall(f".//{ns_core}build/{ns_core}item")
+        if not build_items:
+            raise ValueError(f"No build items found in {src_3mf.name}")
+
+        # Determine multi-color state, busiest layer, and pinned nozzles for domain/tower reservation.
+        bands = _part_layer_bands(zin, ms_root)
+        all_slots = set().union(*(s for _, _, s in bands)) if bands else {1}
+        is_multicolor = len(all_slots) > 1
+        busiest = max_filaments_per_layer(bands) if is_multicolor else 0
+        fmap_mode = str(proj.get("filament_map_mode") or bambu_printers.FILAMENT_MAP_MODE_AUTO)
+        nozzles_pinned = profile.is_multi_nozzle and fmap_mode == bambu_printers.FILAMENT_MAP_MODE_MANUAL
+        nozzles_used: List[int] = []
+        if nozzles_pinned:
+            fmap = proj.get("filament_map") or []
+            used_nz = set()
+            for slot in all_slots:
+                if 1 <= slot <= len(fmap):
+                    try:
+                        used_nz.add(int(fmap[slot - 1]))
+                    except (TypeError, ValueError):
+                        pass
+            nozzles_used = sorted(used_nz)
+
+        # Keep existing grown tower inside plate if needed (only update project_settings if tower moves).
+        proj_copy = json.loads(json.dumps(proj))
+        if is_multicolor and busiest > 1:
+            _fit_prime_tower(proj_copy, profile, busiest)
+
+        domain, obstacles = _build_layout_domain_and_obstacles(
+            profile,
+            proj_copy,
+            is_multicolor=is_multicolor,
+            busiest_layer=busiest,
+            nozzles_used=nozzles_used,
+            nozzles_pinned=nozzles_pinned,
+            min_gap_mm=min_gap_mm,
+        )
+
+        arrange_items: List[Dict[str, Any]] = []
+        original_tfs: List[str] = []
+        for idx, item in enumerate(build_items):
+            oid = item.attrib.get("objectid", str(idx))
+            tf_str = item.attrib.get("transform", "1 0 0 0 1 0 0 0 1 0 0 0")
+            mat9, _tx, _ty, _tz = _parse_affine_3x4(tf_str)
+            original_tfs.append(tf_str)
+            local_verts = _collect_local_verts("3D/3dmodel.model", oid, frozenset())
+            if not local_verts:
+                raise ValueError(f"Build item objectid={oid} has no mesh vertices")
+            rx0, rx1, ry0, ry1 = _rotated_xy_bounds(local_verts, mat9)
+            arrange_items.append(
+                {
+                    "index": idx,
+                    "name": f"object_{oid}",
+                    "object_id": oid,
+                    "rot_x_min": rx0,
+                    "rot_x_max": rx1,
+                    "rot_y_min": ry0,
+                    "rot_y_max": ry1,
+                }
+            )
+
+        arranged = auto_arrange_boxes(arrange_items, domain=domain, obstacles=obstacles, min_gap_mm=min_gap_mm)
+
+        # Rewrite ONLY the X and Y translation tokens on each <item ...> in 3D/3dmodel.model in original order.
+        root_text = root_xml_bytes.decode("utf-8")
+        item_tag_re = re.compile(r"<item\b[^>]*>")
+        tf_attr_re = re.compile(r'\btransform="[^"]*"')
+        item_counter = [0]
+
+        def _rewrite_item(match: re.Match) -> str:
+            idx = item_counter[0]
+            item_counter[0] += 1
+            tag = match.group(0)
+            if idx >= len(original_tfs):
+                return tag
+            pl = arranged["by_index"][idx]
+            new_tf = _replace_affine_xy(original_tfs[idx], pl["tx"], pl["ty"])
+            if tf_attr_re.search(tag):
+                return tf_attr_re.sub(f'transform="{new_tf}"', tag, count=1)
+            if tag.endswith("/>"):
+                return f'{tag[:-2]} transform="{new_tf}"/>'
+            return f'{tag[:-1]} transform="{new_tf}">'
+
+        new_root_text = item_tag_re.sub(_rewrite_item, root_text)
+        if item_counter[0] != len(original_tfs):
+            raise RuntimeError(f"Expected {len(original_tfs)} <item> tags in 3D/3dmodel.model, rewrote {item_counter[0]}")
+
+        dst_3mf.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".auto_layout_", suffix=".3mf", dir=str(dst_3mf.parent))
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        stripped_slice_files: List[str] = []
+        try:
+            with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+                for info in zin.infolist():
+                    if _STALE_SLICE_MEMBER_RE.match(info.filename):
+                        stripped_slice_files.append(info.filename)
+                        continue
+                    if info.filename == "3D/3dmodel.model":
+                        zout.writestr(info.filename, new_root_text.encode("utf-8"))
+                    elif info.filename == "Metadata/project_settings.config" and proj_copy != proj:
+                        zout.writestr(info.filename, json.dumps(proj_copy, indent=2).encode("utf-8"))
+                    else:
+                        zout.writestr(info, zin.read(info.filename))
+        except Exception:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+            raise
+
+    # Close source zip before auditing and atomically replacing dst_3mf (safe for in-place dst_3mf == src_3mf on Windows too).
+    try:
+        audit = audit_3mf(tmp_path, min_gap_mm=min_gap_mm, printer=profile.key)
+        if audit["verdict"] != "PROCEED":
+            raise AutoArrangeError(
+                f"Auto-arranged archive failed post-layout audit: {'; '.join(audit['errors'])}"
+            )
+        os.replace(str(tmp_path), str(dst_3mf))
+    except Exception:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+    return {
+        "verdict": "PROCEED",
+        "input": str(src_3mf),
+        "output": str(dst_3mf),
+        "printer": profile.key,
+        "min_gap_mm": min_gap_mm,
+        "object_count": len(arranged["placements"]),
+        "placements": arranged["placements"],
+        "stripped_stale_slice_files": stripped_slice_files,
+        "audit_verdict": audit["verdict"],
+        "audit_warnings": audit["warnings"],
+    }
+
+
 def pack_from_manifest(
     manifest_path: Path,
     out_path: Path,
@@ -1506,6 +2536,8 @@ def pack_from_manifest(
     ams_status: Optional[Mapping[str, Any]] = None,
     hotends: Any = None,
     nozzle: Any = None,
+    auto_arrange: bool = False,
+    min_gap_mm: float = DEFAULT_MIN_GAP_MM,
 ) -> Dict[str, Any]:
     """Build a complete Bambu Studio .3mf archive from a JSON plate manifest."""
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -1610,7 +2642,7 @@ def pack_from_manifest(
 
     obj_model_files: Dict[str, str] = {}
     root_objects_xml: List[str] = []
-    build_items_xml: List[str] = []
+    build_items_data: List[Dict[str, Any]] = []
     model_settings_objs: List[str] = []
     plate_instances_xml: List[str] = []
     rels_3d: List[str] = []
@@ -1725,9 +2757,15 @@ def pack_from_manifest(
             f'   </components>\n'
             f'  </object>'
         )
-        build_items_xml.append(
-            f'  <item objectid="{root_id}" p:UUID="{item_uuid}" '
-            f'transform="{html.escape(item_tf_str, quote=True)}" printable="1"/>'
+        build_items_data.append(
+            {
+                "index": idx,
+                "name": str(spec["name"]),
+                "root_id": root_id,
+                "item_uuid": item_uuid,
+                "transform": item_tf_str,
+                "verts": merged_verts,
+            }
         )
         obj_name_esc = html.escape(str(spec["name"]), quote=True)
         model_settings_objs.append(
@@ -1789,6 +2827,25 @@ def pack_from_manifest(
                     f"{f'{fixed} + ' if fixed else ''}a positive multiple of {filament_count} filaments."
                 )
         proj[key] = list(val) if isinstance(val, list) else (val if isinstance(val, dict) else str(val))
+
+    # Apply verified material presets (using per-key template strides) and enforce 0.2mm abrasive / enclosure gates.
+    raw_slot_mats = manifest.get("slot_materials")
+    slot_materials: Dict[int, str] = {}
+    if isinstance(raw_slot_mats, Mapping):
+        for sk, sv in raw_slot_mats.items():
+            try:
+                slot_materials[int(sk)] = str(sv)
+            except (TypeError, ValueError):
+                continue
+    mat_preset_notes = _apply_material_presets(
+        proj,
+        profile,
+        resolved_material,
+        slot_materials=slot_materials or None,
+        explicit_overrides=explicit_overrides,
+        filaments_used=sorted(filaments_used),
+    )
+    mode_notes.extend(mat_preset_notes)
 
     # Multi-nozzle printers: pin each filament to the nozzle its spool feeds, or leave it to Bambu Studio.
     filament_map_mode = bambu_printers.FILAMENT_MAP_MODE_AUTO
@@ -1859,6 +2916,57 @@ def pack_from_manifest(
         auto_brim_applied = True
         rules = sorted({t["rule"] for t in brim_triggers})
         mode_notes.append(f"auto-brim enabled (outer_only, 5mm) triggered by: {', '.join(rules)}")
+
+    # Optional deterministic 2D auto-arrangement (mutates ONLY XY translation, reserving grown prime tower & cutter zones).
+    layout_placements: Optional[List[Dict[str, Any]]] = None
+    if auto_arrange or bool(manifest.get("auto_arrange")):
+        nozzles_pinned_now = profile.is_multi_nozzle and filament_map_mode == bambu_printers.FILAMENT_MAP_MODE_MANUAL
+        nozzles_used_now: List[int] = []
+        if nozzles_pinned_now:
+            used_nz = set()
+            for slot in filaments_used:
+                if 1 <= slot <= len(filament_map):
+                    used_nz.add(int(filament_map[slot - 1]))
+            nozzles_used_now = sorted(used_nz)
+        domain, obstacles = _build_layout_domain_and_obstacles(
+            profile,
+            proj,
+            is_multicolor=len(filaments_used) > 1,
+            busiest_layer=busiest_layer,
+            nozzles_used=nozzles_used_now,
+            nozzles_pinned=nozzles_pinned_now,
+            min_gap_mm=min_gap_mm,
+        )
+        arrange_inputs: List[Dict[str, Any]] = []
+        parsed_item_tfs: List[Tuple[List[float], float, float, float]] = []
+        for entry in build_items_data:
+            mat9, tx, ty, tz = _parse_affine_3x4(entry["transform"])
+            parsed_item_tfs.append((mat9, tx, ty, tz))
+            if not entry["verts"]:
+                raise ValueError(f"Object {entry['name']!r} has no mesh vertices for auto-arrangement.")
+            rx0, rx1, ry0, ry1 = _rotated_xy_bounds(entry["verts"], mat9)
+            arrange_inputs.append(
+                {
+                    "index": entry["index"],
+                    "name": entry["name"],
+                    "rot_x_min": rx0,
+                    "rot_x_max": rx1,
+                    "rot_y_min": ry0,
+                    "rot_y_max": ry1,
+                }
+            )
+        arranged = auto_arrange_boxes(arrange_inputs, domain=domain, obstacles=obstacles, min_gap_mm=min_gap_mm)
+        layout_placements = arranged["placements"]
+        for entry in build_items_data:
+            pl = arranged["by_index"][entry["index"]]
+            entry["transform"] = _replace_affine_xy(entry["transform"], pl["tx"], pl["ty"])
+        mode_notes.append(f"auto-arranged {len(layout_placements)} object(s) with min_gap={min_gap_mm:g}mm")
+
+    build_items_xml = [
+        f'  <item objectid="{entry["root_id"]}" p:UUID="{entry["item_uuid"]}" '
+        f'transform="{html.escape(entry["transform"], quote=True)}" printable="1"/>'
+        for entry in build_items_data
+    ]
 
     # Embedded hardware pause-layer G-code metadata (M400 U1 pauses Bambu printers cleanly)
     raw_pauses = list(manifest.get("pause_z") or []) + list(pause_z or [])
@@ -1970,6 +3078,8 @@ def pack_from_manifest(
         "filament_colors_synced": colors_synced,
         "mode": resolved_mode,
         "material": resolved_material,
+        "auto_arranged": layout_placements is not None,
+        "layout_placements": layout_placements,
         "auto_brim_applied": auto_brim_applied,
         "brim_triggers": brim_triggers,
         "pause_layers": pause_layers,
@@ -2027,12 +3137,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_pack.add_argument("--mode", choices=("art", "functional", "hueforge"), default=None, help="Preset optimization mode (default art or manifest mode).")
     p_pack.add_argument(
         "--material",
-        choices=("pla", "petg", "abs", "asa", "pc", "pp", "tpu", "tpu-ams", "pps-cf", "ppa-cf"),
+        choices=MATERIAL_CLI_CHOICES,
         default=None,
-        help="Filament material for warp-risk auto-brim scaling and nozzle compatibility checks.",
+        help="Filament material preset (updates temperatures/density/MVS/flow using per-key strides, warp auto-brim, and safety checks).",
     )
+    p_pack.add_argument("--auto-arrange", action="store_true", help="Auto-arrange objects in XY avoiding prime tower and bed exclusion zones.")
+    p_pack.add_argument("--min-gap-mm", type=float, default=DEFAULT_MIN_GAP_MM, help="Minimum XY clearance between auto-arranged objects (default 6.0mm).")
     p_pack.add_argument("--no-auto-brim", action="store_true", help="Disable automatic 5mm outer brim on warp_risk/stability findings.")
     p_pack.add_argument("--pause-z", action="append", type=float, default=[], help="Insert Bambu M400 U1 pause at Z height in mm (repeatable, for embedded magnets/nuts).")
+
+    p_layout = sub.add_parser("auto-layout", help="Auto-arrange an existing .3mf in XY (preserving order, rotation, Z, paint, and pause metadata).")
+    p_layout.add_argument("--input", required=True, help="Source .3mf path.")
+    p_layout.add_argument("--output", required=True, help="Destination .3mf path (audited before atomic replace).")
+    p_layout.add_argument("--printer", choices=printer_keys, default=None, help="Target printer override (default: read from .3mf).")
+    p_layout.add_argument("--min-gap-mm", type=float, default=DEFAULT_MIN_GAP_MM, help="Minimum XY clearance in mm (default 6.0).")
 
     args = parser.parse_args(argv)
     try:
@@ -2052,6 +3170,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps(res, indent=2))
             return 0 if res["verdict"] == "PROCEED" else 2
 
+        if args.command == "auto-layout":
+            res = auto_layout_3mf(
+                Path(args.input),
+                Path(args.output),
+                min_gap_mm=args.min_gap_mm,
+                printer=args.printer,
+            )
+            print(json.dumps(res, indent=2))
+            return 0
+
         if args.command == "pack":
             res = pack_from_manifest(
                 Path(args.manifest),
@@ -2067,9 +3195,19 @@ def main(argv: Optional[List[str]] = None) -> int:
                 ams_status=_load_ams_status(args.ams_status),
                 hotends=args.hotends,
                 nozzle=args.nozzle,
+                auto_arrange=args.auto_arrange,
+                min_gap_mm=args.min_gap_mm,
             )
             print(json.dumps(res, indent=2))
             return 0
+    except AutoArrangeError as exc:
+        payload: Dict[str, Any] = {"verdict": "BLOCKED", "error": str(exc)}
+        if exc.oversized_objects:
+            payload["oversized_objects"] = exc.oversized_objects
+        if exc.multi_plate_split:
+            payload["multi_plate_split"] = exc.multi_plate_split
+        print(json.dumps(payload, indent=2))
+        return 2
     except Exception as exc:
         print(json.dumps({"verdict": "BLOCKED", "error": str(exc)}, indent=2))
         return 2

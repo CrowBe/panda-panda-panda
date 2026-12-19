@@ -64,3 +64,11 @@ These rules encode Bambu Studio P2S `.3mf` internals, CLI slicing quirks, and mu
 - Unsliced `.3mf` files do not contain gram totals; `runway` fails closed on them rather than guessing.
 - Active spool state in the extruder reports `state == 27` (idle loaded slots report `state == 11`); both are valid ready states. On an A1 + AMS lite, seated hand-assigned non-RFID spools can report `state == 3` (or omit `state`), so `bambu_preflight.py` treats seated AMS lite trays with assigned material and valid non-transparent color (outside dropout states `9`/`25`) as ready.
 - Non-RFID or manually assigned spools report `remain_pct == -1` or `tray_weight == 0` (the A1 sends `remain == 100` with `tray_weight == 0`); `runway` flags `UNKNOWN_RUNWAY` rather than assuming a 1 kg spool so you verify the physical spool before printing.
+
+## 8. Verified multi-material presets, safety gates, and dual-nozzle swap planning
+
+- `bambu_3mf_pack.py pack --material <key>` applies verified Bambu Studio 2.9.2.62 temperatures, densities, max volumetric speeds, flow ratios, costs, and `filament_settings_id` per slot using each template key's actual stride (`pla`, `pla-matte`, `pla-silk`, `pla-cf`, `petg-hf`, `petg`, `petg-cf`, `abs`, `asa`, `tpu`, `tpu-ams`, `pc`, `pp`, `pa-cf`, `paht-cf`, `ppa-cf`, `pps-cf`, `support-pla`).
+- **Safety gates (enforced in both `pack` and `audit`):**
+  - Abrasive filaments (`*-cf`, `*-gf`, `glow`) are blocked on `0.2 mm` nozzles (high clog hazard).
+  - High-warp / chamber materials (`abs`, `asa`, `pc`, `pp`, `pa-cf`, `paht-cf`, `ppa-cf`, `pps-cf`) emit an explicit enclosure warning when targeting open-frame printers (`a1`, `a1_mini`, `p1p`).
+- **Dual-nozzle swap planning (`bambu_spools.py plan-swaps`):** On dual-nozzle printers (`h2d`, `h2d_pro`, `h2c`), `plan-swaps` checks both retained bays and swap destinations against each nozzle's `unprintable_materials` list (e.g., moving `TPU for AMS` off an H2C left-nozzle bay onto a compatible right-nozzle Vortek bay, and routing `PPA-CF` / `PPS-CF` onto left-nozzle bays).

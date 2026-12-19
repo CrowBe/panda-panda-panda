@@ -222,22 +222,27 @@ BAMBU_HOST=<your-printer-lan-ip> python3 scripts/bambu_preflight.py status
 ### 4. Pack, audit, inspect, and slice a `.3mf` plate
 
 ```bash
-# 1. Pack from a JSON manifest (with optional mode, material, and hardware pause heights)
+# 1. Pack from a JSON manifest (with optional mode, real material preset, auto-arrange, and hardware pause heights)
 python3 scripts/bambu_3mf_pack.py pack \
   --manifest plate_manifest.json \
   --mode functional \
-  --material pla \
+  --material petg-hf \
+  --auto-arrange \
   --pause-z 6.4 \
   --output out/plate.3mf
 
-# 2. Audit presets, parent extruders, flush floor, Prime Tower, and >=6mm spacing
+# 1b. Or auto-arrange an existing .3mf in XY (audited before atomic replace)
+python3 scripts/bambu_3mf_pack.py auto-layout --input out/plate.3mf --output out/plate.3mf
+
+# 2. Audit presets, parent extruders, flush floor, Prime Tower, material safety gates, and >=6mm spacing
 python3 scripts/bambu_3mf_pack.py audit --input out/plate.3mf
 
-# 3. Run all 12 FDM physics checks, render PNG preview, and bind a SHA-256 receipt
+# 3. Score print orientations or run all FDM physics checks, render PNG preview, and bind a SHA-256 receipt
+python3 scripts/bambu_cad_preview.py orient --input out/part.stl --printer p1s
 python3 scripts/bambu_cad_preview.py inspect \
   --input out/plate.3mf \
   --profile standard \
-  --material pla \
+  --material petg-hf \
   --views operator \
   --out-png out/cad_operator.png \
   --receipt out/cad-preview-receipt.json
@@ -478,8 +483,8 @@ panda-panda-panda/
 │   └── bambu_h2c_{0.2,0.6,0.8}_project_settings_template.json
 ├── scripts/                                    # Pure Python 3.9+ stdlib (zero pip deps)
 │   ├── bambu_preflight.py                      # doctor, live AMS status + HMS/humidity/missed-RFID decoding, runway
-│   ├── bambu_3mf_pack.py                       # .3mf packager (auto-brim, modes, pause-z), paint remapper, auditor
-│   ├── bambu_cad_preview.py                    # FDM physics linter (incl. cutter keepout) + multi-view/cut PNG + SHA-256 receipt
+│   ├── bambu_3mf_pack.py                       # .3mf packager (auto-arrange, material presets, auto-brim, pause-z), paint remapper, auditor
+│   ├── bambu_cad_preview.py                    # FDM physics linter (incl. cutter keepout), orientation scorer, multi-view PNG, SHA-256 receipt
 │   ├── bambu_slice_gate.py                     # Bambu Studio CLI zero-warning gate + skip-object pick map + waste/cost breakdown
 │   ├── bambu_hms.py                            # 16-hex HMS & 8-hex print_error decoder, recovery runbooks, AMS humidity/drying planner
 │   ├── bambu_log.py                            # atomic local print history, outcome tracker, and failure-fix memory
@@ -495,8 +500,9 @@ panda-panda-panda/
 │   └── check_with_bambu_studio.py              # maintainer tool: pack test plates and slice them with a real Bambu Studio CLI
 ├── cad_lib/                                    # Optional composable manifold3d CAD primitives (requirements-cad.txt)
 │   ├── fasteners.py                            # sacrificial-bridge counterbores, hex nut pockets, roofed horizontal holes
-│   ├── hardware.py                             # press-fit/embedded magnets, wall keyholes, Cherry MX cutouts
+│   ├── hardware.py                             # press-fit/embedded magnets, wall keyholes, Cherry MX cutouts, hardware-preserving scaling
 │   ├── mechanisms.py                           # strain-checked snap arms, 45-deg corbels, tilted bed stances
+│   ├── modular.py                              # Gridfinity 42mm/7mm baseplates & bins, Multiboard 25mm snaps & tile mounts
 │   ├── text_and_color.py                       # raised/engraved/flush lettering, hex/slot grilles, non-coplanar color splits
 │   └── exporters.py                            # manifold3d -> .stl / .npz / multi-color plate manifest
 ├── skills/
@@ -522,6 +528,7 @@ panda-panda-panda/
     ├── test_cad_lib.py
     ├── test_h2c_printer.py
     ├── test_h2d_printer.py
+    ├── test_layout_and_materials.py
     ├── test_popular_printers.py
     └── test_repo_hygiene.py
 ```

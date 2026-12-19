@@ -108,20 +108,45 @@ CASES: List[Dict[str, Any]] = [
     {"name": "h2c 2 x AMS 2 Pro + AMS HT", "printer": "h2c", "slots": list(range(1, 10)), "ams_status": "ultimate", "hotends": 6, "min_groups": 7},
     {"name": "h2c 24 slots", "printer": "h2c", "slots": list(range(1, 25)), "filament_nozzles": ",".join(["R"] * 16 + ["L"] * 8), "hotends": 6, "cols": 8, "min_groups": 7},
     {"name": "h2c 26 slots (with Ext-L/R)", "printer": "h2c", "slots": [1, 25, 26], "filament_nozzles": "1:R,25:L,26:R", "hotends": 2, "min_groups": 3},
+    {"name": "x1c auto-arrange 4 colors", "printer": "x1c", "slots": [1, 2, 3, 4], "auto_arrange": True, "overlap_inputs": True},
+    {"name": "p1s petg-hf material", "printer": "p1s", "slots": [1, 2], "material": "petg-hf", "expect_material_type": "PETG", "expect_nozzle_temp": "245"},
+    {"name": "h2d_pro petg-hf 2 nozzles", "printer": "h2d_pro", "slots": [1, 5], "filament_nozzles": "1:R,5:L", "material": "petg-hf", "expect_material_type": "PETG", "expect_nozzle_temp": "245", "min_groups": 2},
 ]
 
 
 def run_case(case: Dict[str, Any], studio: Path, workdir: Path) -> Dict[str, Any]:
     folder = workdir / re.sub(r"[^a-z0-9]+", "_", case["name"].lower()).strip("_")
     folder.mkdir(parents=True)
-    manifest = _grid_manifest(folder, case["slots"], x0=case.get("x0", 60.0), cols=case.get("cols", 6))
+    if case.get("overlap_inputs"):
+        # Intentionally stack all objects at the cutter corner (5, 5) to prove --auto-arrange clears both overlap and keepout.
+        part = _box(folder / "part.stl", 20.0, 16.0, 4.0)
+        objects = [
+            {
+                "name": f"slot{slot}",
+                "transform": "1 0 0 0 1 0 0 0 1 5 5 0",
+                "parts": [{"name": f"slot{slot}", "source": part, "extruder": slot}],
+            }
+            for slot in case["slots"]
+        ]
+        manifest = folder / "manifest.json"
+        manifest.write_text(json.dumps({"objects": objects}), encoding="utf-8")
+    else:
+        manifest = _grid_manifest(folder, case["slots"], x0=case.get("x0", 60.0), cols=case.get("cols", 6))
     plate = folder / "plate.3mf"
     status = _ultimate_status() if case.get("ams_status") == "ultimate" else None
     result: Dict[str, Any] = {"case": case["name"]}
     try:
         packed = bambu_3mf_pack.pack_from_manifest(
-            manifest, plate, printer=case["printer"], mode=case.get("mode"), nozzle=case.get("nozzle"),
-            hotends=case.get("hotends"), filament_nozzles=case.get("filament_nozzles"), ams_status=status,
+            manifest,
+            plate,
+            printer=case["printer"],
+            mode=case.get("mode"),
+            material=case.get("material"),
+            nozzle=case.get("nozzle"),
+            hotends=case.get("hotends"),
+            filament_nozzles=case.get("filament_nozzles"),
+            ams_status=status,
+            auto_arrange=bool(case.get("auto_arrange")),
         )
     except ValueError as exc:
         return {**result, "ok": False, "detail": f"pack refused: {exc}"}
@@ -140,6 +165,8 @@ def run_case(case: Dict[str, Any], studio: Path, workdir: Path) -> Dict[str, Any
         verdict = json.loads(proc.stdout or "{}")
     except json.JSONDecodeError:
         return {**result, "ok": False, "detail": f"slice gate output unreadable: {(proc.stdout + proc.stderr)[-300:]}"}
+    if proc.returncode != 0:
+        return {**result, "ok": False, "detail": f"slice gate exited {proc.returncode}: {verdict.get('blockers')}"}
     summary = verdict.get("slice_summary") or {}
     raw_blockers = list(verdict.get("blockers") or [])
     # macOS Bambu Studio renders plate_1.png reliably; only suppress the missing-thumbnail blocker on headless Linux.
@@ -148,10 +175,21 @@ def run_case(case: Dict[str, Any], studio: Path, workdir: Path) -> Dict[str, Any
     group_map: Dict[str, str] = {}
     sliced = verdict.get("exported_3mf_path")
     if sliced and Path(sliced).is_file():
-        info = zipfile.ZipFile(sliced).read("Metadata/slice_info.config").decode("utf-8", "replace")
-        pairs = re.findall(r'<filament id="(\d+)"[^>]*group_id="(\d+)"', info)
-        groups = " ".join(f"{f}>{g}" for f, g in pairs)
-        group_map = dict(pairs)
+        with zipfile.ZipFile(sliced) as zf:
+            info = zf.read("Metadata/slice_info.config").decode("utf-8", "replace")
+            pairs = re.findall(r'<filament id="(\d+)"[^>]*group_id="(\d+)"', info)
+            groups = " ".join(f"{f}>{g}" for f, g in pairs)
+            group_map = dict(pairs)
+            if case.get("expect_material_type") or case.get("expect_nozzle_temp"):
+                sproj = json.loads(zf.read("Metadata/project_settings.config").decode("utf-8"))
+                ftypes = [str(x).upper() for x in (sproj.get("filament_type") or [])]
+                ntemps = [str(x) for x in (sproj.get("nozzle_temperature") or [])]
+                want_type = str(case.get("expect_material_type") or "").upper()
+                want_temp = str(case.get("expect_nozzle_temp") or "")
+                if want_type and (not ftypes or ftypes[0] != want_type):
+                    blockers.append(f"expected sliced filament_type={want_type}, got {ftypes[:2]}")
+                if want_temp and (not ntemps or ntemps[0] != want_temp):
+                    blockers.append(f"expected sliced nozzle_temperature={want_temp}, got {ntemps[:3]}")
     distinct_groups = len(set(group_map.values()))
     if "expected_groups" in case and distinct_groups != case["expected_groups"]:
         blockers.append(f"expected {case['expected_groups']} distinct hotend group(s), got {distinct_groups} ({groups})")
@@ -170,7 +208,7 @@ def run_case(case: Dict[str, Any], studio: Path, workdir: Path) -> Dict[str, Any
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--bambu-studio", default=str(bambu_slice_gate.DEFAULT_BAMBU_STUDIO_BIN), help="Bambu Studio CLI binary.")
-    parser.add_argument("--only", default=None, help="Run only cases whose name contains any comma-separated term (e.g. x1c,p1s,a1_mini).")
+    parser.add_argument("--only", default=None, help="Run only cases whose name contains any comma- or pipe-separated term (e.g. arrange,petg).")
     parser.add_argument("--keep", default=None, help="Keep plates and slices in this folder instead of a temporary one.")
     args = parser.parse_args(argv)
     studio = Path(args.bambu_studio)
@@ -178,7 +216,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Bambu Studio CLI not found at {studio}; pass --bambu-studio.", file=sys.stderr)
         return 2
     if args.only:
-        terms = [t.strip().lower() for t in args.only.split(",") if t.strip()]
+        terms = [t.strip().lower() for t in re.split(r"[,|]", args.only) if t.strip()]
         cases = [c for c in CASES if any(t in c["name"].lower() or t == c["printer"].lower() for t in terms)]
         if not cases:
             print(f"No check cases matched --only {args.only!r}.", file=sys.stderr)
