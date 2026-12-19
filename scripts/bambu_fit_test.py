@@ -160,6 +160,7 @@ def generate_fit_test_stl(
     slot_depth_mm: Optional[float] = None,
     peg_height_mm: float = 8.0,
     manifest_out: Optional[Path] = None,
+    nozzle_mm: float = 0.4,
 ) -> Dict[str, Any]:
     """Generate a single-solid, watertight 5-step labeled tolerance coupon binary STL."""
     kind = kind.strip().lower()
@@ -173,6 +174,8 @@ def generate_fit_test_stl(
         raise ValueError(f"peg_height_mm must be > 0, got {peg_height_mm}")
     if slot_depth_mm is not None and slot_depth_mm <= 0.0:
         raise ValueError(f"slot_depth_mm must be > 0, got {slot_depth_mm}")
+    if not math.isfinite(nozzle_mm) or nozzle_mm <= 0.0:
+        raise ValueError(f"nozzle_mm must be positive and finite, got {nozzle_mm}")
 
     clearances = compute_clearance_steps(start_clearance, step=step_mm, count=count, floor=0.1)
     max_clr = max(clearances)
@@ -199,9 +202,10 @@ def generate_fit_test_stl(
     max_text_cols = max((len(lbl) * 6 - 1 for lbl in labels), default=11)
     nx = max(20, max_text_cols + 2)
     ny_lbl = 9
-    # Keep raised-glyph pixel width >= 1.05mm so every letter stroke exceeds the 1.0mm 0.4mm-nozzle min_wall floor.
-    tab_w = max(21.0, round(feature_span_x + 8.0, 2), round(nx * 1.05, 2))
-    label_d = round(ny_lbl * 1.05, 2)
+    # Keep raised-glyph stroke width above 2.5x nozzle_mm so every letter clears the min_wall floor across nozzles.
+    glyph_cell_mm = max(1.05, round(nozzle_mm * 2.65, 2))
+    tab_w = max(21.0, round(feature_span_x + 8.0, 2), round(nx * glyph_cell_mm, 2))
+    label_d = round(ny_lbl * glyph_cell_mm, 2)
     feat_d = max(16.0, round(feature_span_y + 8.0, 2))
     total_d = label_d + feat_d
 
@@ -349,6 +353,7 @@ def generate_fit_test_stl(
         "schema_version": "1.0",
         "kind": kind,
         "nominal_mm": nominal_mm,
+        "nozzle_mm": nozzle_mm,
         "start_clearance_mm": start_clearance,
         "step_mm": step_mm,
         "thickness_mm": thickness_mm,
@@ -374,6 +379,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--thickness", type=float, default=4.0, help="Coupon base thickness in mm (default 4.0).")
     parser.add_argument("--slot-depth-mm", type=float, default=None, help="Optional Y depth for rectangular slot (defaults to nominal-mm).")
     parser.add_argument("--peg-height-mm", type=float, default=8.0, help="Peg height in mm for --kind peg (default 8.0).")
+    parser.add_argument("--nozzle", type=float, default=0.4, help="Target nozzle diameter in mm for raised glyph wall scaling (default 0.4).")
     parser.add_argument("--output", required=True, help="Destination .stl path.")
     parser.add_argument("--manifest-out", default=None, help="Optional JSON manifest path.")
 
@@ -390,6 +396,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             slot_depth_mm=args.slot_depth_mm,
             peg_height_mm=args.peg_height_mm,
             manifest_out=Path(args.manifest_out) if args.manifest_out else None,
+            nozzle_mm=args.nozzle,
         )
         print(json.dumps(res, indent=2))
         return 0

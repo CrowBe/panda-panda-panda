@@ -1190,17 +1190,50 @@ def evaluate_runway(
     }
 
 
+def resolve_bambu_studio_bin(override: Optional[str] = None) -> Optional[Path]:
+    """Locate the Bambu Studio CLI binary across macOS, Linux, and Windows.
+
+    An explicit `override` is authoritative: if it does not point to an executable file,
+    return None rather than silently falling back to another installed copy.
+    """
+    if override:
+        explicit = Path(override).expanduser()
+        return explicit if (explicit.is_file() and os.access(str(explicit), os.X_OK)) else None
+    candidates: List[Path] = []
+    env_studio = os.environ.get("BAMBU_STUDIO_BIN", "").strip()
+    if env_studio:
+        candidates.append(Path(env_studio).expanduser())
+    candidates.append(DEFAULT_BAMBU_STUDIO_BIN)
+    for name in ("bambu-studio", "BambuStudio", "BambuStudio.exe", "bambu-studio.exe"):
+        found = shutil.which(name)
+        if found:
+            candidates.append(Path(found))
+    candidates.extend(
+        (
+            Path("/var/lib/flatpak/exports/bin/com.bambulab.BambuStudio"),
+            Path.home() / ".local" / "share" / "flatpak" / "exports" / "bin" / "com.bambulab.BambuStudio",
+            Path("/usr/bin/bambu-studio"),
+            Path("/usr/local/bin/bambu-studio"),
+            Path("C:/Program Files/Bambu Studio/bambu-studio.exe"),
+        )
+    )
+    for path in candidates:
+        if path.is_file() and os.access(str(path), os.X_OK):
+            return path
+    return None
+
+
 def run_doctor(cli_override: Optional[str] = None, studio_override: Optional[str] = None) -> Dict[str, Any]:
     """Check required core binaries and optional 3D Python libraries without failing on optional gaps."""
     cli_path = resolve_bambu_cli(cli_override)
-    studio_path = Path(studio_override).expanduser() if studio_override else DEFAULT_BAMBU_STUDIO_BIN
+    studio_path = resolve_bambu_studio_bin(studio_override)
     cua_bin = shutil.which("cua-driver")
 
     core = {
         "bambu_cli": {"status": "ok" if cli_path else "missing", "path": str(cli_path) if cli_path else None},
         "bambu_studio": {
-            "status": "ok" if (studio_path.is_file() and os.access(str(studio_path), os.X_OK)) else "missing",
-            "path": str(studio_path) if studio_path.is_file() else None,
+            "status": "ok" if studio_path else "missing",
+            "path": str(studio_path) if studio_path else None,
         },
         "cua_driver": {"status": "ok" if cua_bin else "missing", "path": cua_bin},
     }

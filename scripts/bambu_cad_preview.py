@@ -55,6 +55,7 @@ RULE_LABELS: Dict[str, str] = {
     "solids": "not one piece",
     "mesh": "mesh has holes",
     "build_volume": "too big",
+    "bed_exclude_zone": "hits cutter corner",
     "floating": "starts on air",
     "overhang": "steep slope",
     "min_wall": "thin wall",
@@ -540,6 +541,99 @@ def printer_build_volumes(
         return largest, None
     shared = bambu_printers.reach(printer)
     return largest, (shared["x_max"] - shared["x_min"], shared["y_max"] - shared["y_min"], shared["z_max"])
+
+
+def _point_in_tri_2d(
+    px: float,
+    py: float,
+    ax: float,
+    ay: float,
+    bx: float,
+    by: float,
+    cx: float,
+    cy: float,
+) -> bool:
+    eps = 1e-9
+    d1 = (px - bx) * (ay - by) - (ax - bx) * (py - by)
+    d2 = (px - cx) * (by - cy) - (bx - cx) * (py - cy)
+    d3 = (px - ax) * (cy - ay) - (cx - ax) * (py - ay)
+    has_neg = (d1 < -eps) or (d2 < -eps) or (d3 < -eps)
+    has_pos = (d1 > eps) or (d2 > eps) or (d3 > eps)
+    return not (has_neg and has_pos)
+
+
+def _seg_intersects_aabb_2d(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    zx0: float,
+    zy0: float,
+    zx1: float,
+    zy1: float,
+) -> bool:
+    """Liang-Barsky 2D segment vs open-interior AABB overlap test (touching only on boundary does not count)."""
+    dx = x1 - x0
+    dy = y1 - y0
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, x0 - zx0), (dx, zx1 - x0), (-dy, y0 - zy0), (dy, zy1 - y0)):
+        if abs(p) < 1e-12:
+            if q <= 1e-6:
+                return False
+        else:
+            r = q / p
+            if p < 0.0:
+                if r > t1:
+                    return False
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return False
+                if r < t1:
+                    t1 = r
+    return t1 - t0 > 1e-6
+
+
+def mesh_overlaps_xy_zone(
+    verts: Sequence[Tuple[float, float, float]],
+    faces: Sequence[Tuple[int, int, int]],
+    zone: Tuple[float, float, float, float],
+) -> bool:
+    """Return True iff any triangle's XY projection strictly overlaps the 2D keepout rectangle."""
+    zx0, zy0, zx1, zy1 = zone
+    eps = 1e-6
+    corners = (
+        (zx0 + eps, zy0 + eps),
+        (zx1 - eps, zy0 + eps),
+        (zx1 - eps, zy1 - eps),
+        (zx0 + eps, zy1 - eps),
+        ((zx0 + zx1) * 0.5, (zy0 + zy1) * 0.5),
+    )
+    for a, b, c in faces:
+        ax, ay = verts[a][0], verts[a][1]
+        bx, by = verts[b][0], verts[b][1]
+        cx, cy = verts[c][0], verts[c][1]
+        if max(ax, bx, cx) <= zx0 + eps or min(ax, bx, cx) >= zx1 - eps:
+            continue
+        if max(ay, by, cy) <= zy0 + eps or min(ay, by, cy) >= zy1 - eps:
+            continue
+        # 1. Any vertex strictly inside the keepout zone
+        for vx, vy in ((ax, ay), (bx, by), (cx, cy)):
+            if zx0 + eps < vx < zx1 - eps and zy0 + eps < vy < zy1 - eps:
+                return True
+        # 2. Any keepout corner or center inside the 2D triangle
+        for px, py in corners:
+            if _point_in_tri_2d(px, py, ax, ay, bx, by, cx, cy):
+                return True
+        # 3. Any triangle edge cuts through the interior of the keepout zone
+        if (
+            _seg_intersects_aabb_2d(ax, ay, bx, by, zx0, zy0, zx1, zy1)
+            or _seg_intersects_aabb_2d(bx, by, cx, cy, zx0, zy0, zx1, zy1)
+            or _seg_intersects_aabb_2d(cx, cy, ax, ay, zx0, zy0, zx1, zy1)
+        ):
+            return True
+    return False
 
 
 def _fits_volume(size_mm: Sequence[float], volume_mm: Tuple[float, float, float]) -> bool:
@@ -2210,22 +2304,29 @@ def inspect_cad(
     warnings: List[str] = []
     raw_findings: List[Finding] = []
 
+    eff_char_floor = (
+        min_character_height_mm
+        if abs(min_character_height_mm - DEFAULT_MIN_CHARACTER_HEIGHT_MM) > 1e-6 or nozzle_mm >= 0.4
+        else round(DEFAULT_MIN_CHARACTER_HEIGHT_MM * (nozzle_mm / 0.4), 1)
+    )
+
     if (
         profile == "detailed-character"
         and hw_max_height_mm is not None
-        and hw_max_height_mm < min_character_height_mm
+        and hw_max_height_mm < eff_char_floor
     ):
         raw_findings.append(
             Finding(
                 rule="profile_conflict",
                 severity="fail",
                 message=(
-                    f"Conflicting height rules: --profile detailed-character requires >= {min_character_height_mm:.1f}mm, "
-                    f"but hardware cap requires <= {hw_max_height_mm:.1f}mm ({', '.join(h['id'] for h in hw_specs)}). "
+                    f"Conflicting height rules: --profile detailed-character requires >= {eff_char_floor:.1f}mm "
+                    f"(for a {nozzle_mm:g}mm nozzle), but hardware cap requires <= {hw_max_height_mm:.1f}mm "
+                    f"({', '.join(h['id'] for h in hw_specs)}). "
                     "Use --profile simple-block (chunky low-detail shell with flat bed-printed face inlay) for small wind-up shells."
                 ),
                 plain=(
-                    f"detailed-character needs >= {min_character_height_mm:.0f}mm, which conflicts with the "
+                    f"detailed-character needs >= {eff_char_floor:.0f}mm, which conflicts with the "
                     f"<= {hw_max_height_mm:.0f}mm hardware height limit; switch to --profile simple-block"
                 ),
                 value=hw_max_height_mm,
@@ -2330,21 +2431,47 @@ def inspect_cad(
                 )
             )
 
-        if profile == "detailed-character" and size[2] < min_character_height_mm:
-            raw_findings.append(
-                Finding(
-                    rule="character_scale",
-                    severity="fail",
-                    message=(
-                        f"Object {obj_name} height {size[2]}mm is below the {min_character_height_mm:.1f}mm "
-                        f"detailed-character floor for a 0.4mm nozzle (risks smeared face/eye bands). "
-                        f"Scale up to >= {min_character_height_mm:.0f}mm or switch to --profile simple-block."
-                    ),
-                    plain=f"detailed character is only {size[2]:.0f}mm tall (needs >= {min_character_height_mm:.0f}mm for crisp facial details)",
-                    value=size[2],
-                    object_name=obj_name,
+        if profile == "detailed-character":
+            if size[2] < eff_char_floor:
+                raw_findings.append(
+                    Finding(
+                        rule="character_scale",
+                        severity="fail",
+                        message=(
+                            f"Object {obj_name} height {size[2]}mm is below the {eff_char_floor:.1f}mm "
+                            f"detailed-character floor for a {nozzle_mm:g}mm nozzle (risks smeared face/eye bands). "
+                            f"Scale up to >= {eff_char_floor:.0f}mm or switch to --profile simple-block."
+                        ),
+                        plain=f"detailed character is only {size[2]:.0f}mm tall (needs >= {eff_char_floor:.0f}mm for crisp facial details)",
+                        value=size[2],
+                        object_name=obj_name,
+                    )
                 )
-            )
+
+        if input_path.suffix.lower() == ".3mf" and printer_profile.bed_exclude_zones:
+            for zx0, zy0, zx1, zy1 in printer_profile.bed_exclude_zones:
+                if (
+                    omin[0] < zx1 - 1e-6
+                    and omax[0] > zx0 + 1e-6
+                    and omin[1] < zy1 - 1e-6
+                    and omax[1] > zy0 + 1e-6
+                    and mesh_overlaps_xy_zone(merged_verts, merged_faces, (zx0, zy0, zx1, zy1))
+                ):
+                    raw_findings.append(
+                        Finding(
+                            rule="bed_exclude_zone",
+                            severity="fail",
+                            message=(
+                                f"Object {obj_name} (X=[{omin[0]:.1f}..{omax[0]:.1f}], Y=[{omin[1]:.1f}..{omax[1]:.1f}]) "
+                                f"overlaps {printer_profile.name} bed exclusion zone "
+                                f"X=[{zx0:g}..{zx1:g}], Y=[{zy0:g}..{zy1:g}] (filament cutter keepout)."
+                            ),
+                            plain=f"this part overlaps the {printer_profile.name} front-left filament cutter corner",
+                            value=max(0.0, min(omax[0], zx1) - max(omin[0], zx0)),
+                            where=(min(omax[0], zx1), min(omax[1], zy1), max(0.0, omin[2])),
+                            object_name=obj_name,
+                        )
+                    )
 
         if hw_max_height_mm is not None and size[2] > hw_max_height_mm + 1e-6:
             raw_findings.append(

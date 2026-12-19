@@ -525,11 +525,11 @@ def run_slice_gate(
         ]
         cli_returncode = 0
     else:
-        studio_bin = bambu_studio_bin or DEFAULT_BAMBU_STUDIO_BIN
+        studio_bin = bambu_studio_bin or bambu_preflight.resolve_bambu_studio_bin() or DEFAULT_BAMBU_STUDIO_BIN
         if not (studio_bin.is_file() and os.access(str(studio_bin), os.X_OK)):
             blockers.append(
                 f"Bambu Studio CLI not found or not executable at {studio_bin}. "
-                "Install Bambu Studio or pass --bambu-studio <path>."
+                "Install Bambu Studio, set BAMBU_STUDIO_BIN, or pass --bambu-studio <path>."
             )
             result_json_path = output_dir / "result.json"
         else:

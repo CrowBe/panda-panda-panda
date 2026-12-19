@@ -55,7 +55,7 @@ PER_FILAMENT_DEFAULT_KEYS = (
     "filament_retract_length_toolchange", "filament_retract_restart_extra_toolchange",
     "first_x_layer_optional_fan_speed", "first_x_layer_part_fan_speed", "ironing_fan_speed",
     "min_temperature_when_ec", "optional_cooling_fan_speed", "optional_fan_full_speed_layer",
-    "overhang_threshold_participating_cooling", "pressure_advance",
+    "overhang_threshold_participating_cooling", "pre_start_fan_time", "pressure_advance",
 )
 # Filament settings whose value count differs per filament; Bambu Studio records each filament's count in
 # `filament_dev_value_count` so it can split the joined arrays again (filament_dev_options in PrintConfig.cpp).
@@ -239,8 +239,8 @@ def profiles_filament_id(profiles: Profiles, name: str) -> str:
 
 
 TEMPLATE_SPECS: Dict[str, Dict[str, str]] = {
-    # The A1's official default_wipe_tower_pos is 0x1 (back-left corner), which would put the tower on the
-    # plate edge; keep it inside the plate at the P2S template's back-left-of-center spot instead.
+    # The A1 and A1 mini official default_wipe_tower_pos is 0x1 (back-left corner), which would put the tower
+    # on the plate edge; keep it inside the plate instead.
     "a1": {
         "machine": "Bambu Lab A1 0.4 nozzle",
         "base_process": "0.20mm Standard @BBL A1",
@@ -249,10 +249,60 @@ TEMPLATE_SPECS: Dict[str, Dict[str, str]] = {
         "wipe_tower_x": "15.000",
         "wipe_tower_y": "206.362",
     },
+    "a1_mini": {
+        "machine": "Bambu Lab A1 mini 0.4 nozzle",
+        "base_process": "0.20mm Standard @BBL A1M",
+        "filament": "Bambu PLA Basic @BBL A1M",
+        "bed_type": "Textured PEI Plate",
+        "wipe_tower_x": "15.000",
+        "wipe_tower_y": "130.000",
+    },
+    "x1c": {
+        "machine": "Bambu Lab X1 Carbon 0.4 nozzle",
+        "base_process": "0.20mm Standard @BBL X1C",
+        "filament": "Bambu PLA Basic @BBL X1C",
+        "bed_type": "Textured PEI Plate",
+        "wipe_tower_y": "206.362",
+    },
+    "x1e": {
+        "machine": "Bambu Lab X1E 0.4 nozzle",
+        "base_process": "0.20mm Standard @BBL X1C",
+        "filament": "Bambu PLA Basic @BBL X1C",
+        "bed_type": "Textured PEI Plate",
+        "wipe_tower_y": "206.362",
+    },
+    "p1s": {
+        "machine": "Bambu Lab P1S 0.4 nozzle",
+        "base_process": "0.20mm Standard @BBL X1C",
+        "filament": "Bambu PLA Basic @BBL P1S 0.4 nozzle",
+        "bed_type": "Textured PEI Plate",
+        "wipe_tower_y": "206.362",
+    },
+    "p1p": {
+        "machine": "Bambu Lab P1P 0.4 nozzle",
+        "base_process": "0.20mm Standard @BBL P1P",
+        "filament": "Bambu PLA Basic @BBL P1P",
+        "bed_type": "Textured PEI Plate",
+        "wipe_tower_y": "206.362",
+    },
+    "h2s": {
+        "machine": "Bambu Lab H2S 0.4 nozzle",
+        "base_process": "0.20mm Standard @BBL H2S",
+        "filament": "Bambu PLA Basic @BBL H2S",
+        "bed_type": "Textured PEI Plate",
+        "wipe_tower_y": "249.128",
+    },
     "h2d": {
         "machine": "Bambu Lab H2D 0.4 nozzle",
         "base_process": "0.20mm Standard @BBL H2D",
         "filament": "Bambu PLA Basic @BBL H2D",
+        "bed_type": "Textured PEI Plate",
+        "wipe_tower_y": "249.128",
+    },
+    "h2d_pro": {
+        "machine": "Bambu Lab H2D Pro 0.4 nozzle",
+        "base_process": "0.20mm Standard @BBL H2DP",
+        "filament": "Bambu PLA Basic @BBL H2DP",
         "bed_type": "Textured PEI Plate",
         "wipe_tower_y": "249.128",
     },

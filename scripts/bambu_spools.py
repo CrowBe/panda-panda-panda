@@ -1200,7 +1200,12 @@ def _find_spool(spools: List[Dict[str, Any]], query: str) -> Optional[Dict[str, 
     return None
 
 
-def _load_ams_status(path: Optional[str], live: bool = False, host: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def _load_ams_status(
+    path: Optional[str],
+    live: bool = False,
+    host: Optional[str] = None,
+    printer: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
     if path:
         p = Path(path).expanduser().resolve()
         if not p.is_file():
@@ -1219,6 +1224,8 @@ def _load_ams_status(path: Optional[str], live: bool = False, host: Optional[str
         cmd = [sys.executable, str(preflight), "status"]
         if host:
             cmd.extend(["--host", host])
+        if printer:
+            cmd.extend(["--printer", printer])
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             raise SpoolError(f"Live bambu_preflight status failed: {proc.stderr.strip() or proc.stdout.strip()}")
@@ -1686,7 +1693,7 @@ def cmd_inventory(args: argparse.Namespace) -> Dict[str, Any]:
     data, exists = load_inventory(inv_path)
     today = datetime.date.fromisoformat(_validate_iso_date(args.today)) if args.today else datetime.date.today()
     enriched = [_enrich_spool(sp, today=today, low_grams=low_g, critical_grams=crit_g) for sp in data["spools"]]
-    ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host)
+    ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host, printer=getattr(args, "printer", None))
     loaded_views, unassigned_slots, _, bay_diagnostics = _resolve_ams_state(
         enriched,
         bay_state=data.get("bay_state"),
@@ -1994,7 +2001,7 @@ def cmd_sync_ams(args: argparse.Namespace) -> Dict[str, Any]:
     inv_path = Path(args.file) if args.file else default_inventory_path()
     if not args.ams_status and not args.live:
         raise SpoolError("Pass --ams-status <status.json> or --live to sync from your printer.")
-    ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host)
+    ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host, printer=getattr(args, "printer", None))
     assigned_slots, raw_unassigned, all_reported_bays = _extract_ams_bays(ams_status)
     trust_manual = bool(getattr(args, "trust_manual", False))
     today_iso = _today_iso()
@@ -2263,7 +2270,7 @@ def cmd_low(args: argparse.Namespace) -> Dict[str, Any]:
     data, exists = load_inventory(inv_path)
     today = datetime.date.fromisoformat(_validate_iso_date(args.today)) if args.today else datetime.date.today()
     enriched = [_enrich_spool(sp, today=today, low_grams=low_g, critical_grams=crit_g) for sp in data["spools"]]
-    ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host)
+    ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host, printer=getattr(args, "printer", None))
     loaded_views, unassigned_slots, _, bay_diagnostics = _resolve_ams_state(
         enriched,
         bay_state=data.get("bay_state"),
@@ -2815,7 +2822,7 @@ def cmd_log_usage(args: argparse.Namespace) -> Dict[str, Any]:
     slot_map = _parse_slot_map(args.slot_map)
     job_key = (getattr(args, "job_key", None) or "").strip() or None
     inv_path = Path(args.file) if args.file else default_inventory_path()
-    ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host)
+    ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host, printer=getattr(args, "printer", None))
     today_iso = _today_iso()
 
     deducted: List[Dict[str, Any]] = []
@@ -3996,22 +4003,46 @@ def cmd_alerts(args: argparse.Namespace) -> Dict[str, Any]:
     }
 
 
+def _resolve_ams_slot_limit(
+    explicit_slots: Optional[int],
+    reported_bays: Sequence[str],
+    ams_status: Optional[Mapping[str, Any]] = None,
+) -> int:
+    """Resolve effective AMS bay capacity from explicit --slots or actual reported live AMS bays (excluding external)."""
+    if explicit_slots is not None:
+        if explicit_slots < 1:
+            raise SpoolError("--slots must be >= 1.")
+        return int(explicit_slots)
+    if ams_status:
+        ams_only = [
+            s for s in (ams_status.get("ams_slots") or [])
+            if isinstance(s, dict) and str(s.get("ams_type") or "").lower() != "external"
+        ]
+        if ams_only:
+            return len(ams_only)
+    if reported_bays:
+        return len(reported_bays)
+    return 4
+
+
 def cmd_palette(args: argparse.Namespace) -> Dict[str, Any]:
-    if args.slots < 1:
+    if args.slots is not None and args.slots < 1:
         raise SpoolError("--slots must be >= 1.")
     low_g, crit_g = _validate_thresholds(args.low_grams, args.critical_grams)
     inv_path = Path(args.file) if args.file else default_inventory_path()
     data, exists = load_inventory(inv_path)
     today = datetime.date.fromisoformat(_validate_iso_date(args.today)) if args.today else datetime.date.today()
     enriched = [_enrich_spool(sp, today=today, low_grams=low_g, critical_grams=crit_g) for sp in data["spools"]]
-    ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host)
-    loaded_views, unassigned_slots, _, bay_diagnostics = _resolve_ams_state(
+    ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host, printer=getattr(args, "printer", None))
+    loaded_views, unassigned_slots, reported_bays, bay_diagnostics = _resolve_ams_state(
         enriched,
         bay_state=data.get("bay_state"),
         ams_status=ams_status,
         low_grams=low_g,
         critical_grams=crit_g,
     )
+    ams_reported_bays = [lbl for lbl in reported_bays if not lbl.upper().startswith("EXT")]
+    effective_slots = _resolve_ams_slot_limit(args.slots, ams_reported_bays, ams_status)
 
     on_hand = [sp for sp in enriched if sp["status"] == "on_hand"]
     shelf_spools = [sp for sp in on_hand if not sp["loaded_in_slots"]]
@@ -4057,7 +4088,7 @@ def cmd_palette(args: argparse.Namespace) -> Dict[str, Any]:
         "verdict": "OK",
         "inventory_path": str(inv_path),
         "exists": exists,
-        "ams_slot_limit": args.slots,
+        "ams_slot_limit": effective_slots,
         "loaded_slots": loaded_views,
         "unassigned_slots": unassigned_slots,
         "bay_diagnostics": bay_diagnostics,
@@ -4176,12 +4207,12 @@ def _slot_label_for_index(idx_1based: int) -> str:
 
 
 def cmd_plan_swaps(args: argparse.Namespace) -> Dict[str, Any]:
-    if args.slots < 1:
+    if args.slots is not None and args.slots < 1:
         raise SpoolError("--slots must be >= 1.")
     inv_path = Path(args.file) if args.file else default_inventory_path()
     data, _ = load_inventory(inv_path)
     enriched = [_enrich_spool(sp) for sp in data["spools"]]
-    ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host)
+    ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host, printer=getattr(args, "printer", None))
     loaded_views, unassigned_slots, reported_bays, bay_diagnostics = _resolve_ams_state(
         enriched,
         bay_state=data.get("bay_state"),
@@ -4220,22 +4251,26 @@ def cmd_plan_swaps(args: argparse.Namespace) -> Dict[str, Any]:
             seen_ids.add(hit["id"])
             resolved.append(hit)
 
-    slot_limit = args.slots
+    # Auto-sizing uses non-external AMS bays when --slots is omitted; explicit --slots retains all reported bays (including Ext/Ext-L/Ext-R).
+    ams_reported_bays = [lbl for lbl in reported_bays if not lbl.upper().startswith("EXT")]
+    slot_limit = _resolve_ams_slot_limit(args.slots, ams_reported_bays, ams_status)
     fits_ams = len(resolved) + len(missing) <= slot_limit
 
-    # Build full bay table from live AMS (including empty and unassigned bays) plus synthetic bays up to slot_limit
+    # Build eligible bay list from actual reported bays (without inventing sparse intermediate bays when auto-sized)
     slot_table: Dict[str, Dict[str, Any]] = {lv["label"]: lv for lv in loaded_views}
     unassigned_table: Dict[str, Dict[str, Any]] = {u["label"]: u for u in unassigned_slots}
     occupied_labels = set(slot_table.keys()) | set(unassigned_table.keys())
 
+    source_bays = reported_bays if args.slots is not None else ams_reported_bays
     ordered_bays: List[str] = []
-    for lbl in reported_bays:
+    for lbl in source_bays:
         if lbl not in ordered_bays and len(ordered_bays) < slot_limit:
             ordered_bays.append(lbl)
-    for i in range(1, slot_limit + 1):
-        lbl = _slot_label_for_index(i)
-        if lbl not in ordered_bays and len(ordered_bays) < slot_limit:
-            ordered_bays.append(lbl)
+    if not ordered_bays or (args.slots is not None and len(ordered_bays) < slot_limit):
+        for i in range(1, slot_limit + 1):
+            lbl = _slot_label_for_index(i)
+            if lbl not in ordered_bays and len(ordered_bays) < slot_limit:
+                ordered_bays.append(lbl)
     allowed_bays = set(ordered_bays)
 
     keep_slots: List[Dict[str, Any]] = []
@@ -4418,6 +4453,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--ams-status", default=None, help="Path to saved bambu_preflight.py status JSON.")
     p_sync.add_argument("--live", action="store_true", help="Query bambu_preflight.py status live.")
     p_sync.add_argument("--host", default=None, help="Optional printer LAN IP when using --live.")
+    p_sync.add_argument("--printer", default=None, help="Optional printer profile key when using --live (e.g. a1, x1c, p1s).")
     p_sync.add_argument("--trust-manual", action="store_true", help="Allow auto-adding unverified manual bays not already in inventory.")
 
     p_pal = sub.add_parser("palette", help="Creative ideation palette: loaded AMS slots + on-shelf swap colors.")
@@ -4425,7 +4461,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_pal.add_argument("--ams-status", default=None, help="Path to saved bambu_preflight.py status JSON.")
     p_pal.add_argument("--live", action="store_true", help="Query bambu_preflight.py status live.")
     p_pal.add_argument("--host", default=None, help="Optional printer LAN IP when using --live.")
-    p_pal.add_argument("--slots", type=int, default=4, help="AMS slot capacity (4 for P2S, 8 for dual-AMS H2D).")
+    p_pal.add_argument("--printer", default=None, help="Optional printer profile key when using --live.")
+    p_pal.add_argument("--slots", type=int, default=None, help="AMS slot capacity override (default: auto-detected from live AMS, or 4 offline).")
     p_pal.add_argument("--include-ordered", action="store_true", help="Include pending ordered spools separately.")
     p_pal.add_argument("--today", default=None, help="Override today's date (YYYY-MM-DD).")
     p_pal.add_argument("--low-grams", type=float, default=DEFAULT_LOW_GRAMS, help="Low-spool threshold in grams (default 200).")
@@ -4437,7 +4474,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--ams-status", default=None, help="Path to saved bambu_preflight.py status JSON.")
     p_plan.add_argument("--live", action="store_true", help="Query bambu_preflight.py status live.")
     p_plan.add_argument("--host", default=None, help="Optional printer LAN IP when using --live.")
-    p_plan.add_argument("--slots", type=int, default=4, help="AMS slot capacity (4 for P2S, 8 for H2D).")
+    p_plan.add_argument("--printer", default=None, help="Optional printer profile key when using --live.")
+    p_plan.add_argument("--slots", type=int, default=None, help="AMS slot capacity override (default: auto-detected from live AMS, or 4 offline).")
 
     return p
 

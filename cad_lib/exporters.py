@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import manifold3d as m3d
 import numpy as np
 import trimesh
+
+_SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+import bambu_printers  # noqa: E402
 
 
 def manifold_to_trimesh(solid: m3d.Manifold) -> trimesh.Trimesh:
@@ -47,13 +54,26 @@ def export_multicolor_manifest(
     parts: Sequence[Tuple[str, m3d.Manifold, int]],
     out_dir: Path,
     object_name: str = "Part",
-    preset: str = "0.20mm Standard @BBL P2S",
+    preset: Optional[str] = None,
     mode: str = "functional",
     pause_z: Optional[Sequence[float]] = None,
-    xy_center: Tuple[float, float] = (128.0, 128.0),
+    xy_center: Optional[Tuple[float, float]] = None,
+    printer: Optional[str] = None,
 ) -> Path:
     """Export multiple colored manifold3d bodies as STLs plus a ready-to-pack plate_manifest.json."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    profile = bambu_printers.get_printer(printer) if printer else None
+    resolved_preset = preset
+    if resolved_preset is None:
+        if profile is not None:
+            resolved_preset = profile.default_presets.get(mode) or next(
+                (p for p in sorted(profile.presets) if p.startswith("0.20mm Standard ")),
+                sorted(profile.presets)[0],
+            )
+        else:
+            resolved_preset = "0.20mm Standard @BBL P2S"
+    resolved_center = xy_center if xy_center is not None else (profile.default_center if profile is not None else (128.0, 128.0))
+
     part_entries: List[Dict[str, Any]] = []
     for name, solid, extruder in parts:
         stl_path = out_dir / f"{name}.stl"
@@ -61,18 +81,20 @@ def export_multicolor_manifest(
         part_entries.append({"name": name, "source": stl_path.name, "extruder": int(extruder)})
 
     manifest: Dict[str, Any] = {
-        "preset": preset,
+        "preset": resolved_preset,
         "mode": mode,
         "flush_multiplier": "0.85",
         "objects": [
             {
                 "name": object_name,
                 "extruder": int(parts[0][2]) if parts else 1,
-                "transform": f"1 0 0 0 1 0 0 0 1 {xy_center[0]:.1f} {xy_center[1]:.1f} 0.0",
+                "transform": f"1 0 0 0 1 0 0 0 1 {resolved_center[0]:.1f} {resolved_center[1]:.1f} 0.0",
                 "parts": part_entries,
             }
         ],
     }
+    if profile is not None:
+        manifest["printer"] = profile.key
     if pause_z:
         manifest["pause_z"] = [round(float(z), 3) for z in pause_z]
 

@@ -1,30 +1,39 @@
-# Printer Profiles: P2S, H2D, H2C and A1
+# Printer Profiles: 11 Bambu Lab Printers
 
-Every script takes the target printer from `--printer`, then the plate manifest's `"printer"` key, then `$PANDA_PRINTER`, then defaults to `p2s`. `bambu_printers.py` prints the profiles the scripts use:
+Every script takes the target printer from `--printer`, then the plate manifest's `"printer"` key, then `$PANDA_PRINTER`, then defaults to `p2s`. `bambu_printers.py` prints the profiles and hardware capabilities (`bed_exclude_zones`, `enclosed`, `camera_protocol`, `max_temps_c`) the scripts use:
 
 ```bash
-python3 "$SCRIPTS_ROOT/bambu_printers.py" --printer h2d
+python3 "$SCRIPTS_ROOT/bambu_printers.py" --printer x1c
 ```
 
-| | P2S (`p2s`) | H2D (`h2d`) | H2C (`h2c`) | A1 (`a1`) |
-|---|---|---|---|---|
-| Nozzles | 1 | 2 (left = Bambu Studio extruder 1, right = extruder 2) | 2, same numbering; the right nozzle swaps between up to 6 Vortek hotends | 1 |
-| Plate | `256 x 256 mm` | `350 x 320 mm` | `330 x 320 mm` | `256 x 256 mm` |
-| Reach | whole plate, `256 mm` tall | left nozzle X `0-325`, `320 mm` tall; right nozzle X `25-350`, `325 mm` tall | left nozzle X `0-325`, `320 mm` tall; right nozzle X `25-330`, `325 mm` tall | whole plate, `256 mm` tall |
-| AMS slots | up to 20 (4 AMS 2 Pro + 4 AMS HT) + 1 external (`Ext`) | up to 24 (4 AMS 2 Pro + 8 AMS HT) + 2 external (`Ext-L`, `Ext-R`) | up to 24 (4 AMS 2 Pro + 8 AMS HT) + 2 external (`Ext-L`, `Ext-R`) | 4 (one AMS lite) + 1 external (`Ext`) |
-| Template filaments | 4 | 8 | 8 (pack adds rows for higher slots) | 4 |
-| Nozzle sizes | 0.4 | 0.4 | 0.2, 0.4, 0.6, 0.8 (`--nozzle`) | 0.4 |
-| Presets | `@BBL P2S` | `@BBL H2D` | `@BBL H2C` | `@BBL A1` |
-| Materials refused | none | none | TPU on the left nozzle; PPS-CF and PPA-CF on the right | none |
-| Default object position | `128, 128` | `105, 160` | `99, 160` | `128, 128` |
-| LAN model code | `N7` | `O1D` | `O1C2` | `N2S` (unconfirmed) |
-| Template | `data/bambu_p2s_project_settings_template.json` | `data/bambu_h2d_project_settings_template.json` | `data/bambu_h2c_project_settings_template.json` | `data/bambu_a1_project_settings_template.json` |
+| Printer | Key (aliases) | Plate (mm) | Cutter keepout | Nozzles | AMS + external | Presets | LAN model |
+|---|---|---|---|---|---|---|---|
+| Bambu Lab P2S | `p2s` | `256 x 256 x 256` | none | 1 | 20 + 1 | `@BBL P2S` | `N7` |
+| Bambu Lab X1 Carbon | `x1c` (`x1 carbon`) | `256 x 256 x 250` | `X 0-18, Y 0-28` | 1 | 20 + 1 | `@BBL X1C` | `BL-P001` |
+| Bambu Lab X1E | `x1e` | `256 x 256 x 250` | `X 0-18, Y 0-28` | 1 | 20 + 1 | `@BBL X1C` | `C13` |
+| Bambu Lab P1S | `p1s` | `256 x 256 x 250` | `X 0-18, Y 0-28` | 1 | 20 + 1 | `@BBL X1C` | `C12` |
+| Bambu Lab P1P | `p1p` | `256 x 256 x 250` | `X 0-18, Y 0-28` | 1 | 20 + 1 | `@BBL P1P` | `C11` |
+| Bambu Lab A1 | `a1` | `256 x 256 x 256` | none | 1 | 4 + 1 (AMS lite) | `@BBL A1` | `N2S` |
+| Bambu Lab A1 mini | `a1_mini` (`a1mini`) | `180 x 180 x 180` | none | 1 | 4 + 1 (AMS lite) | `@BBL A1M` | `N1` |
+| Bambu Lab H2S | `h2s` | `340 x 320 x 340` | none | 1 | 20 + 1 | `@BBL H2S` | `O1S` |
+| Bambu Lab H2D | `h2d` | `350 x 320 x 325` | none | 2 (L `0-325` Z `320`, R `25-350` Z `325`) | 24 + 2 | `@BBL H2D` | `O1D` |
+| Bambu Lab H2D Pro | `h2d_pro` (`h2dpro`) | `350 x 320 x 325` | none | 2 (L `0-325` Z `320`, R `25-350` Z `325`) | 24 + 2 | `@BBL H2DP` | `O1E` |
+| Bambu Lab H2C | `h2c` | `330 x 320 x 325` | none | 2 (L `0-325` Z `320`, R `25-330` Z `325`, 6 Vortek) | 24 + 2 | `@BBL H2C` (0.2/0.4/0.6/0.8) | `O1C2` |
 
 A packed `.3mf` records its printer, so `audit`, `bambu_cad_preview.py inspect`, and `bambu_slice_gate.py` read it from the file. Only `pack` and `bambu_preflight.py status` need to be told (and `status` detects it when the printer announces its model on the LAN).
 
-## A1 (`a1`)
+## X1C, X1E, P1S, and P1P
 
-Single nozzle, AMS lite with 4 slots, `256 x 256 x 256 mm`, so every P2S rule applies; only the presets differ (`0.08mm Extra Fine`, `0.08mm High Quality`, `0.12mm Fine`, `0.12mm High Quality`, `0.16mm High Quality`, `0.16mm Optimal`, `0.20mm Standard`, `0.20mm Strength`, `0.24mm Draft`, `0.28mm Extra Draft`, all `@BBL A1`). HueForge mode defaults to `0.08mm High Quality @BBL A1`, art/functional to `0.24mm Draft @BBL A1`. The template uses the Textured PEI Plate with the Prime Tower at the back-left (`X 15, Y 206`). An AMS lite reports `state=3` (or no `state`) for seated, hand-assigned non-RFID spools and sets `tray_is_bbl_bits` for them, so on AMS lite units a seated tray with an assigned material and valid non-transparent color (outside dropout states `9`/`25`) counts as ready, and an explicitly supplied `tag_uid` is authoritative for `rfid_verified` on every printer. Hand-assigned spools report no real remaining amount (`remain=100`, `tray_weight=0`), so `--check-runway` returns `UNKNOWN_RUNWAY`: ask the user to confirm each used spool holds at least the buffered grams before sending. LAN auto-detection of the model is unverified, so set `PANDA_PRINTER=a1`. The A1 mini is a different machine and is not supported.
+All four CoreXY workhorses share a `256 x 256 x 250 mm` build volume and Bambu Studio's front-left filament cutter exclusion corner (`X 0-18 mm, Y 0-28 mm`). Both `bambu_3mf_pack.py audit` and `bambu_cad_preview.py inspect` block any object or prime tower overlapping that corner. X1C, X1E, and P1S share official `@BBL X1C` process presets; P1P uses `@BBL P1P` and is open-frame (`enclosed: false`). P1S and P1P use the TCP:6000 JPEG camera protocol; X1C and X1E use RTSPS:322.
+
+## A1 (`a1`) and A1 mini (`a1_mini`)
+
+Single-nozzle open-frame bed-slingers with AMS lite (4 slots + 1 external): `256 x 256 x 256 mm` on A1 (`@BBL A1`, Prime Tower at `X 15, Y 206`) and `180 x 180 x 180 mm` on A1 mini (`@BBL A1M`, default center `90, 90`, Prime Tower at `X 15, Y 130`). HueForge mode defaults to `0.08mm High Quality` and art/functional to `0.24mm Draft`. An AMS lite reports `state=3` (or no `state`) for seated, hand-assigned non-RFID spools and sets `tray_is_bbl_bits` for them, so on AMS lite units a seated tray with an assigned material and valid non-transparent color (outside dropout states `9`/`25`) counts as ready, and an explicitly supplied `tag_uid` is authoritative for `rfid_verified` on every printer. Hand-assigned spools report no real remaining amount (`remain=100`, `tray_weight=0`), so `--check-runway` returns `UNKNOWN_RUNWAY`: ask the user to confirm each used spool holds at least the buffered grams before sending.
+
+## H2S (`h2s`) and H2D Pro (`h2d_pro`)
+
+- **H2S**: single-nozzle `340 x 320 x 340 mm` enclosed H-series (`O1S`, `@BBL H2S` presets, default center `170, 160`, up to 4 AMS 2 Pro + 4 AMS HT + 1 external).
+- **H2D Pro**: dual-nozzle enterprise H2D (`O1E`, `@BBL H2DP` presets) following every H2D rule below (`X 25-325 mm, Z 320 mm` shared reach, `extruder_nozzle_slot=["0", "1"]`).
 
 ## H2D rules
 

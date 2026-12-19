@@ -87,9 +87,16 @@ def _ultimate_status() -> Dict[str, Any]:
 CASES: List[Dict[str, Any]] = [
     {"name": "p2s 2 colors", "printer": "p2s", "slots": [1, 2]},
     {"name": "p2s 3 AMS, 12 colors", "printer": "p2s", "slots": list(range(1, 13)), "x0": 40},
+    {"name": "x1c 2 colors", "printer": "x1c", "slots": [1, 2]},
+    {"name": "x1e 2 colors", "printer": "x1e", "slots": [1, 2]},
+    {"name": "p1s 2 colors", "printer": "p1s", "slots": [1, 2]},
+    {"name": "p1p 2 colors", "printer": "p1p", "slots": [1, 2]},
     {"name": "a1 4 colors (AMS lite)", "printer": "a1", "slots": [1, 2, 3, 4]},
     {"name": "a1 4 AMS + external slot 5", "printer": "a1", "slots": [1, 2, 5]},
+    {"name": "a1_mini 4 colors (AMS lite)", "printer": "a1_mini", "slots": [1, 2, 3, 4], "x0": 40, "y0": 40, "cols": 4},
+    {"name": "h2s 2 colors", "printer": "h2s", "slots": [1, 2]},
     {"name": "h2d 2 nozzles", "printer": "h2d", "slots": [1, 5], "filament_nozzles": "1:R,5:L", "min_groups": 2},
+    {"name": "h2d_pro 2 nozzles", "printer": "h2d_pro", "slots": [1, 5], "filament_nozzles": "1:R,5:L", "min_groups": 2},
     {"name": "h2c 2 nozzles", "printer": "h2c", "slots": [1, 5], "filament_nozzles": "1:R,5:L", "min_groups": 2},
     {"name": "h2c hueforge 0.08", "printer": "h2c", "slots": [1, 2, 3, 4], "filament_nozzles": "R,R,R,R", "mode": "hueforge"},
     {"name": "h2c 4 colors, 1 hotend", "printer": "h2c", "slots": [1, 2, 3, 4], "filament_nozzles": "R,R,R,R", "expected_groups": 1},
@@ -163,14 +170,21 @@ def run_case(case: Dict[str, Any], studio: Path, workdir: Path) -> Dict[str, Any
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--bambu-studio", default=str(bambu_slice_gate.DEFAULT_BAMBU_STUDIO_BIN), help="Bambu Studio CLI binary.")
-    parser.add_argument("--only", default=None, help="Run only cases whose name contains this text (e.g. h2c, nozzle, AMS).")
+    parser.add_argument("--only", default=None, help="Run only cases whose name contains any comma-separated term (e.g. x1c,p1s,a1_mini).")
     parser.add_argument("--keep", default=None, help="Keep plates and slices in this folder instead of a temporary one.")
     args = parser.parse_args(argv)
     studio = Path(args.bambu_studio)
     if not studio.exists():
         print(f"Bambu Studio CLI not found at {studio}; pass --bambu-studio.", file=sys.stderr)
         return 2
-    cases = [c for c in CASES if not args.only or args.only.lower() in c["name"].lower()]
+    if args.only:
+        terms = [t.strip().lower() for t in args.only.split(",") if t.strip()]
+        cases = [c for c in CASES if any(t in c["name"].lower() or t == c["printer"].lower() for t in terms)]
+        if not cases:
+            print(f"No check cases matched --only {args.only!r}.", file=sys.stderr)
+            return 2
+    else:
+        cases = list(CASES)
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(args.keep) if args.keep else Path(tmp)
         workdir.mkdir(parents=True, exist_ok=True)

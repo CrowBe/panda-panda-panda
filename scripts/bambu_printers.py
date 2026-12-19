@@ -49,6 +49,12 @@ class PrinterProfile(NamedTuple):
     nozzle_mm: str = DEFAULT_NOZZLE_MM  # nozzle diameter the presets and template are for
     max_ams: int = 4  # four-slot AMS / AMS 2 Pro units the printer accepts
     max_ams_ht: int = 4  # single-slot AMS HT units the printer accepts
+    bed_exclude_zones: Tuple[Tuple[float, float, float, float], ...] = ()  # (x_min, y_min, x_max, y_max) mm keepout zones
+    enclosed: bool = True  # enclosed chamber (False on open-frame bed-slingers / P1P)
+    camera_protocol: str = "rtsps"  # "rtsps" (port 322 H.264) or "tcp6000" (TLS JPEG framing)
+    max_nozzle_temp_c: int = 300
+    max_bed_temp_c: int = 110
+    max_chamber_temp_c: int = 0  # 0 when no active chamber heater is installed
 
     @property
     def max_ams_filaments(self) -> int:
@@ -126,6 +132,74 @@ _H2C_PRESETS = frozenset(
     }
 )
 
+_X1C_PRESETS = frozenset(
+    {
+        "0.08mm Extra Fine @BBL X1C",
+        "0.08mm High Quality @BBL X1C",
+        "0.12mm Fine @BBL X1C",
+        "0.12mm High Quality @BBL X1C",
+        "0.16mm High Quality @BBL X1C",
+        "0.16mm Optimal @BBL X1C",
+        "0.20mm Standard @BBL X1C",
+        "0.20mm Strength @BBL X1C",
+        "0.24mm Draft @BBL X1C",
+        "0.28mm Extra Draft @BBL X1C",
+    }
+)
+_P1P_PRESETS = frozenset(
+    {
+        "0.08mm Extra Fine @BBL P1P",
+        "0.08mm High Quality @BBL P1P",
+        "0.12mm Fine @BBL P1P",
+        "0.12mm High Quality @BBL P1P",
+        "0.16mm High Quality @BBL P1P",
+        "0.16mm Optimal @BBL P1P",
+        "0.20mm Standard @BBL P1P",
+        "0.20mm Strength @BBL P1P",
+        "0.24mm Draft @BBL P1P",
+        "0.28mm Extra Draft @BBL P1P",
+    }
+)
+_A1M_PRESETS = frozenset(
+    {
+        "0.08mm Extra Fine @BBL A1M",
+        "0.08mm High Quality @BBL A1M",
+        "0.12mm Fine @BBL A1M",
+        "0.12mm High Quality @BBL A1M",
+        "0.16mm High Quality @BBL A1M",
+        "0.16mm Optimal @BBL A1M",
+        "0.20mm Standard @BBL A1M",
+        "0.20mm Strength @BBL A1M",
+        "0.24mm Draft @BBL A1M",
+        "0.28mm Extra Draft @BBL A1M",
+    }
+)
+_H2S_PRESETS = frozenset(
+    {
+        "0.08mm High Quality @BBL H2S",
+        "0.12mm High Quality @BBL H2S",
+        "0.16mm High Quality @BBL H2S",
+        "0.16mm Standard @BBL H2S",
+        "0.20mm High Quality @BBL H2S",
+        "0.20mm Standard @BBL H2S",
+        "0.24mm Standard @BBL H2S",
+    }
+)
+_H2DP_PRESETS = frozenset(
+    {
+        "0.08mm Extra Fine @BBL H2DP",
+        "0.12mm Fine @BBL H2DP",
+        "0.16mm Balanced Quality @BBL H2DP",
+        "0.16mm Standard @BBL H2DP",
+        "0.20mm Balanced Strength @BBL H2DP",
+        "0.20mm Standard @BBL H2DP",
+        "0.24mm Standard @BBL H2DP",
+    }
+)
+
+# Front-left filament cutter exclusion corner shared by X1/P1 series (bed_exclude_area in Bambu Studio).
+_X1_P1_CUTTER_EXCLUDE: Tuple[Tuple[float, float, float, float], ...] = ((0.0, 0.0, 18.0, 28.0),)
+
 PRINTERS: Dict[str, PrinterProfile] = {
     "p2s": PrinterProfile(
         key="p2s",
@@ -163,6 +237,133 @@ PRINTERS: Dict[str, PrinterProfile] = {
         max_ams_ht=0,
         default_center=(128.0, 128.0),
         prime_tower_defaults=(15.0, 206.362, 35.0),
+        enclosed=False,
+        camera_protocol="tcp6000",
+        max_bed_temp_c=80,
+    ),
+    # Compact bed-slinger (180 mm cube) with an AMS lite (4 slots + 1 external).
+    "a1_mini": PrinterProfile(
+        key="a1_mini",
+        name="Bambu Lab A1 mini",
+        model_ids=("N1",),
+        presets=_A1M_PRESETS,
+        default_presets={
+            "hueforge": "0.08mm High Quality @BBL A1M",
+            "art": "0.24mm Draft @BBL A1M",
+            "functional": "0.24mm Draft @BBL A1M",
+        },
+        bed_mm=(180.0, 180.0, 180.0),
+        nozzles=(Nozzle(extruder=1, label="main", device_id=0, x_range=(0.0, 180.0), max_z=180.0),),
+        template_name="bambu_a1_mini_project_settings_template.json",
+        template_filaments=4,
+        max_ams=1,
+        max_ams_ht=0,
+        default_center=(90.0, 90.0),
+        prime_tower_defaults=(15.0, 130.0, 35.0),
+        enclosed=False,
+        camera_protocol="tcp6000",
+        max_bed_temp_c=80,
+    ),
+    # Classic CoreXY workhorses with 256 x 256 x 250 mm build volume and front-left filament cutter exclusion corner.
+    "x1c": PrinterProfile(
+        key="x1c",
+        name="Bambu Lab X1 Carbon",
+        model_ids=("BL-P001",),
+        presets=_X1C_PRESETS,
+        default_presets={
+            "hueforge": "0.08mm High Quality @BBL X1C",
+            "art": "0.24mm Draft @BBL X1C",
+            "functional": "0.24mm Draft @BBL X1C",
+        },
+        bed_mm=(256.0, 256.0, 250.0),
+        nozzles=(Nozzle(extruder=1, label="main", device_id=0, x_range=(0.0, 256.0), max_z=250.0),),
+        template_name="bambu_x1c_project_settings_template.json",
+        template_filaments=4,
+        default_center=(128.0, 128.0),
+        prime_tower_defaults=(164.864, 206.362, 35.0),
+        bed_exclude_zones=_X1_P1_CUTTER_EXCLUDE,
+    ),
+    "x1e": PrinterProfile(
+        key="x1e",
+        name="Bambu Lab X1E",
+        model_ids=("C13",),
+        presets=_X1C_PRESETS,
+        default_presets={
+            "hueforge": "0.08mm High Quality @BBL X1C",
+            "art": "0.24mm Draft @BBL X1C",
+            "functional": "0.24mm Draft @BBL X1C",
+        },
+        bed_mm=(256.0, 256.0, 250.0),
+        nozzles=(Nozzle(extruder=1, label="main", device_id=0, x_range=(0.0, 256.0), max_z=250.0),),
+        template_name="bambu_x1e_project_settings_template.json",
+        template_filaments=4,
+        default_center=(128.0, 128.0),
+        prime_tower_defaults=(164.864, 206.362, 35.0),
+        bed_exclude_zones=_X1_P1_CUTTER_EXCLUDE,
+        max_nozzle_temp_c=320,
+        max_chamber_temp_c=60,
+    ),
+    "p1s": PrinterProfile(
+        key="p1s",
+        name="Bambu Lab P1S",
+        model_ids=("C12",),
+        presets=_X1C_PRESETS,
+        default_presets={
+            "hueforge": "0.08mm High Quality @BBL X1C",
+            "art": "0.24mm Draft @BBL X1C",
+            "functional": "0.24mm Draft @BBL X1C",
+        },
+        bed_mm=(256.0, 256.0, 250.0),
+        nozzles=(Nozzle(extruder=1, label="main", device_id=0, x_range=(0.0, 256.0), max_z=250.0),),
+        template_name="bambu_p1s_project_settings_template.json",
+        template_filaments=4,
+        default_center=(128.0, 128.0),
+        prime_tower_defaults=(164.864, 206.362, 35.0),
+        bed_exclude_zones=_X1_P1_CUTTER_EXCLUDE,
+        camera_protocol="tcp6000",
+        max_bed_temp_c=100,
+    ),
+    "p1p": PrinterProfile(
+        key="p1p",
+        name="Bambu Lab P1P",
+        model_ids=("C11",),
+        presets=_P1P_PRESETS,
+        default_presets={
+            "hueforge": "0.08mm High Quality @BBL P1P",
+            "art": "0.24mm Draft @BBL P1P",
+            "functional": "0.24mm Draft @BBL P1P",
+        },
+        bed_mm=(256.0, 256.0, 250.0),
+        nozzles=(Nozzle(extruder=1, label="main", device_id=0, x_range=(0.0, 256.0), max_z=250.0),),
+        template_name="bambu_p1p_project_settings_template.json",
+        template_filaments=4,
+        default_center=(128.0, 128.0),
+        prime_tower_defaults=(164.864, 206.362, 35.0),
+        bed_exclude_zones=_X1_P1_CUTTER_EXCLUDE,
+        enclosed=False,
+        camera_protocol="tcp6000",
+        max_bed_temp_c=100,
+    ),
+    # Large-format single-nozzle H-series (340 x 320 x 340 mm, 350 C hotend, 65 C chamber).
+    "h2s": PrinterProfile(
+        key="h2s",
+        name="Bambu Lab H2S",
+        model_ids=("O1S",),
+        presets=_H2S_PRESETS,
+        default_presets={
+            "hueforge": "0.08mm High Quality @BBL H2S",
+            "art": "0.24mm Standard @BBL H2S",
+            "functional": "0.24mm Standard @BBL H2S",
+        },
+        bed_mm=(340.0, 320.0, 340.0),
+        nozzles=(Nozzle(extruder=1, label="main", device_id=0, x_range=(0.0, 340.0), max_z=340.0),),
+        template_name="bambu_h2s_project_settings_template.json",
+        template_filaments=4,
+        default_center=(170.0, 160.0),
+        prime_tower_defaults=(218.96, 249.128, 35.0),
+        max_nozzle_temp_c=350,
+        max_bed_temp_c=120,
+        max_chamber_temp_c=65,
     ),
     # Dual nozzle: each nozzle misses a 25 mm strip on the far side of the 350 mm plate, and the left
     # nozzle tops out 5 mm lower (extruder_printable_area / extruder_printable_height in Bambu Studio).
@@ -186,6 +387,33 @@ PRINTERS: Dict[str, PrinterProfile] = {
         max_ams_ht=8,
         default_center=(105.0, 160.0),
         prime_tower_defaults=(225.4, 249.128, 60.0),
+        max_nozzle_temp_c=350,
+        max_bed_temp_c=120,
+        max_chamber_temp_c=65,
+    ),
+    "h2d_pro": PrinterProfile(
+        key="h2d_pro",
+        name="Bambu Lab H2D Pro",
+        model_ids=("O1E",),
+        presets=_H2DP_PRESETS,
+        default_presets={
+            "hueforge": "0.08mm Extra Fine @BBL H2DP",
+            "art": "0.24mm Standard @BBL H2DP",
+            "functional": "0.24mm Standard @BBL H2DP",
+        },
+        bed_mm=(350.0, 320.0, 325.0),
+        nozzles=(
+            Nozzle(extruder=1, label="left", device_id=1, x_range=(0.0, 325.0), max_z=320.0),
+            Nozzle(extruder=2, label="right", device_id=0, x_range=(25.0, 350.0), max_z=325.0),
+        ),
+        template_name="bambu_h2d_pro_project_settings_template.json",
+        template_filaments=8,
+        max_ams_ht=8,
+        default_center=(105.0, 160.0),
+        prime_tower_defaults=(225.4, 249.128, 60.0),
+        max_nozzle_temp_c=350,
+        max_bed_temp_c=120,
+        max_chamber_temp_c=65,
     ),
     # H2D chassis with the Vortek hotend changer on the right nozzle (up to 6 induction hotends in a rack). The
     # rack costs 20 mm of plate, so the right nozzle reaches X 25-330. The left nozzle is a fixed hotend as on
@@ -217,6 +445,9 @@ PRINTERS: Dict[str, PrinterProfile] = {
         max_ams_ht=8,
         default_center=(99.0, 160.0),
         prime_tower_defaults=(212.52, 249.128, 60.0),
+        max_nozzle_temp_c=350,
+        max_bed_temp_c=120,
+        max_chamber_temp_c=65,
     ),
 }
 
@@ -284,9 +515,23 @@ NOZZLE_VARIANTS: Dict[str, Dict[str, NozzleVariant]] = {
 
 _ALIASES = {profile.name.lower(): key for key, profile in PRINTERS.items()}
 _ALIASES.update({model.lower(): key for key, profile in PRINTERS.items() for model in profile.model_ids})
+_ALIASES.update(
+    {
+        "x1 carbon": "x1c",
+        "x1-carbon": "x1c",
+        "a1mini": "a1_mini",
+        "a1-mini": "a1_mini",
+        "a1 mini": "a1_mini",
+        "a1m": "a1_mini",
+        "h2dpro": "h2d_pro",
+        "h2d-pro": "h2d_pro",
+        "h2d pro": "h2d_pro",
+        "h2dp": "h2d_pro",
+    }
+)
 
-# Words after a supported model name that make it a different machine.
-_OTHER_MACHINE_SUFFIXES = ("pro", "mini")
+# Anchored "<machine> <diameter> nozzle" suffix used by Bambu Studio printer_settings_id strings.
+_NOZZLE_SUFFIX_RE = re.compile(r"^(.+?)\s+\d+(?:\.\d+)?\s+nozzle$")
 
 # Bambu Studio caps a project at 32 physical filaments (MAX_PHYSICAL_FILAMENT_COUNT in libslic3r/Model.hpp).
 MAX_PROJECT_FILAMENTS = 32
@@ -413,10 +658,13 @@ def printer_from_model(model: Any) -> Optional[PrinterProfile]:
         return PRINTERS[text]
     if text in _ALIASES:
         return PRINTERS[_ALIASES[text]]
-    for alias in sorted(_ALIASES, key=len, reverse=True):
-        # "Bambu Lab H2D 0.4 nozzle" is an H2D; "Bambu Lab H2D Pro" and "Bambu Lab A1 mini" are different machines.
-        if text.startswith(alias + " ") and not text[len(alias) :].strip().startswith(_OTHER_MACHINE_SUFFIXES):
-            return PRINTERS[_ALIASES[alias]]
+    match = _NOZZLE_SUFFIX_RE.match(text)
+    if match:
+        base = match.group(1).strip()
+        if base in PRINTERS:
+            return PRINTERS[base]
+        if base in _ALIASES:
+            return PRINTERS[_ALIASES[base]]
     return None
 
 
@@ -594,6 +842,14 @@ def describe(printer: PrinterProfile) -> Dict[str, Any]:
         "max_ams_units": {"ams_2_pro": printer.max_ams, "ams_ht": printer.max_ams_ht},
         "template_filaments": printer.template_filaments,
         "default_center": list(printer.default_center),
+        "bed_exclude_zones": [list(z) for z in printer.bed_exclude_zones],
+        "enclosed": printer.enclosed,
+        "camera_protocol": printer.camera_protocol,
+        "max_temps_c": {
+            "nozzle": printer.max_nozzle_temp_c,
+            "bed": printer.max_bed_temp_c,
+            "chamber": printer.max_chamber_temp_c,
+        },
         "template": str(template_path(printer)),
     }
 

@@ -318,3 +318,19 @@ def test_windup_walker_cavity_all_four_directions_ribs_and_roof(
     assert inner_rs
     assert min(inner_rs) == pytest.approx(11.767, abs=0.05)
     assert max(inner_rs) == pytest.approx(12.167, abs=0.05)
+
+
+def test_export_multicolor_manifest_printer_aware(tmp_path: Path) -> None:
+    import json
+
+    box = m3d.Manifold.cube((20.0, 20.0, 10.0), center=True).translate((0.0, 0.0, 5.0))
+    man_path = cad_lib.export_multicolor_manifest(
+        [("body", box, 1)],
+        tmp_path,
+        object_name="MiniPart",
+        printer="a1_mini",
+    )
+    data = json.loads(man_path.read_text(encoding="utf-8"))
+    assert data["printer"] == "a1_mini"
+    assert data["preset"] == "0.24mm Draft @BBL A1M"
+    assert data["objects"][0]["transform"] == "1 0 0 0 1 0 0 0 1 90.0 90.0 0.0"

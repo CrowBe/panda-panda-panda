@@ -1,6 +1,6 @@
 # Bambu Studio printer profiles
 
-The H2D, H2C, P2S and A1 project templates contain settings and machine G-code
+The P2S, A1, A1 mini, X1C, X1E, P1S, P1P, H2S, H2D, H2D Pro and H2C project templates contain settings and machine G-code
 from [Bambu Studio](https://github.com/bambulab/BambuStudio), distributed
 under the [GNU Affero General Public License v3](BambuStudio-LICENSE.txt).
 
@@ -21,3 +21,9 @@ On 2026-12-18, Michael Galpert (@mgalpert) contributed the four H2C templates
 the [v02.09.02.62 profiles](https://github.com/bambulab/BambuStudio/tree/v02.09.02.62/resources/profiles/BBL)
 (verified byte-for-byte identical against Bambu Studio `v02.09.02.65`), with eight
 filament slots, Vortek hotend slot declarations, nozzle mappings, and flush volumes.
+
+On 2026-12-19, templates for X1 Carbon (`x1c`), X1E (`x1e`), P1S (`p1s`), P1P
+(`p1p`), A1 mini (`a1_mini`), H2S (`h2s`), and H2D Pro (`h2d_pro`) were generated
+with `tools/build_printer_template.py` from the
+[v02.09.02.62 profiles](https://github.com/bambulab/BambuStudio/tree/v02.09.02.62/resources/profiles/BBL)
+(as shipped in Bambu Studio 02.09.02.62 for macOS).

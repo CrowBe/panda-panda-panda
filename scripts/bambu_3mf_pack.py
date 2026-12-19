@@ -372,7 +372,7 @@ def _extract_object_bboxes_from_3mf(zf: zipfile.ZipFile) -> Tuple[List[Dict[str,
     archive_names = set(zf.namelist())
 
     model_objects: Dict[Tuple[str, str], ET.Element] = {}
-    mesh_cache: Dict[Tuple[str, str], List[Tuple[float, float, float]]] = {}
+    mesh_cache: Dict[Tuple[str, str], Tuple[List[Tuple[float, float, float]], List[Tuple[int, int, int]]]] = {}
 
     def _load_model(model_path: str) -> None:
         key_prefix = model_path.lstrip("/")
@@ -388,8 +388,12 @@ def _extract_object_bboxes_from_3mf(zf: zipfile.ZipFile) -> Tuple[List[Dict[str,
                     (float(v.attrib["x"]), float(v.attrib["y"]), float(v.attrib["z"]))
                     for v in mesh_el.findall(f".//{ns_core}vertex")
                 ]
+                tris = [
+                    (int(t.attrib["v1"]), int(t.attrib["v2"]), int(t.attrib["v3"]))
+                    for t in mesh_el.findall(f".//{ns_core}triangle")
+                ]
                 if pts:
-                    mesh_cache[(key_prefix, oid)] = pts
+                    mesh_cache[(key_prefix, oid)] = (pts, tris)
 
     for name in sorted(archive_names):
         if name.endswith(".model"):
@@ -397,25 +401,29 @@ def _extract_object_bboxes_from_3mf(zf: zipfile.ZipFile) -> Tuple[List[Dict[str,
 
     unresolved: List[str] = []
 
-    def _collect_object_points(
+    def _collect_object_mesh(
         model_path: str,
         oid: str,
         visited: FrozenSet[Tuple[str, str]],
-    ) -> List[Tuple[float, float, float]]:
+    ) -> Tuple[List[Tuple[float, float, float]], List[Tuple[int, int, int]]]:
         norm_path = model_path.lstrip("/")
         key = (norm_path, oid)
         if key in visited:
             unresolved.append(f"Cyclic 3MF component reference at {norm_path}#{oid}")
-            return []
+            return [], []
         obj_el = model_objects.get(key)
         if obj_el is None:
             unresolved.append(f"Unresolved 3MF component reference {norm_path}#{oid}")
-            return []
+            return [], []
 
         pts: List[Tuple[float, float, float]] = []
+        faces: List[Tuple[int, int, int]] = []
         direct = mesh_cache.get(key)
         if direct:
-            pts.extend(direct)
+            d_pts, d_tris = direct
+            off = len(pts)
+            pts.extend(d_pts)
+            faces.extend((a + off, b + off, c + off) for a, b, c in d_tris)
 
         next_visited = visited | {key}
         comps_el = obj_el.find(f"{ns_core}components")
@@ -424,16 +432,18 @@ def _extract_object_bboxes_from_3mf(zf: zipfile.ZipFile) -> Tuple[List[Dict[str,
                 c_path = comp.attrib.get(f"{ns_prod}path") or comp.attrib.get("path") or norm_path
                 c_id = comp.attrib.get("objectid", "")
                 c_tf = comp.attrib.get("transform", "1 0 0 0 1 0 0 0 1 0 0 0")
-                sub_pts = _collect_object_points(c_path, c_id, next_visited)
+                sub_pts, sub_faces = _collect_object_mesh(c_path, c_id, next_visited)
                 if sub_pts:
+                    off = len(pts)
                     pts.extend(_apply_affine_3x4(sub_pts, c_tf))
-        return pts
+                    faces.extend((a + off, b + off, c + off) for a, b, c in sub_faces)
+        return pts, faces
 
     bboxes: List[Dict[str, Any]] = []
     for item in root_xml.findall(f".//{ns_core}build/{ns_core}item"):
         oid = item.attrib.get("objectid", "")
         item_tf = item.attrib.get("transform", "1 0 0 0 1 0 0 0 1 0 0 0")
-        pts = _collect_object_points("3D/3dmodel.model", oid, frozenset())
+        pts, faces = _collect_object_mesh("3D/3dmodel.model", oid, frozenset())
         if not pts:
             unresolved.append(f"Build item objectid={oid} resolved to zero vertices")
             continue
@@ -450,6 +460,8 @@ def _extract_object_bboxes_from_3mf(zf: zipfile.ZipFile) -> Tuple[List[Dict[str,
                 "y_max": round(max(ys), 2),
                 "z_min": round(min(zs), 2),
                 "z_max": round(max(zs), 2),
+                "_world_verts": world,
+                "_faces": faces,
             }
         )
     return bboxes, unresolved
@@ -608,8 +620,13 @@ def _extract_prime_tower_bbox(
     }
 
 
+def _overlaps_exclude_zone(box: Mapping[str, float], zone: Tuple[float, float, float, float]) -> bool:
+    zx0, zy0, zx1, zy1 = zone
+    return box["x_min"] < zx1 - 1e-6 and box["x_max"] > zx0 + 1e-6 and box["y_min"] < zy1 - 1e-6 and box["y_max"] > zy0 + 1e-6
+
+
 def _fit_prime_tower(proj: Dict[str, Any], printer: bambu_printers.PrinterProfile, filaments: int) -> Optional[str]:
-    """Keep the prime tower inside the printable area when it would overhang either edge of the plate."""
+    """Keep the prime tower inside the printable area and outside bed exclusion zones."""
     box = _extract_prime_tower_bbox(proj, printer, filaments)
     if box is None:
         return None
@@ -618,9 +635,10 @@ def _fit_prime_tower(proj: Dict[str, Any], printer: bambu_printers.PrinterProfil
     margin = 2.0
     overhangs_low = box["x_min"] < BED_MIN_XY or box["y_min"] < BED_MIN_XY
     overhangs_high = box["x_max"] > bed_x - margin or box["y_max"] > bed_y - margin
-    if box == base_box and not overhangs_low and box["x_max"] <= bed_x + 1.0 and box["y_max"] <= bed_y + 1.0:
+    hits_exclude = any(_overlaps_exclude_zone(box, z) for z in printer.bed_exclude_zones)
+    if box == base_box and not overhangs_low and not hits_exclude and box["x_max"] <= bed_x + 1.0 and box["y_max"] <= bed_y + 1.0:
         return None  # the tower does not grow past the template footprint and fits on the plate
-    if not overhangs_low and not overhangs_high:
+    if not overhangs_low and not overhangs_high and not hits_exclude:
         return None
 
     tower_x, tower_y, _ = printer.prime_tower_defaults
@@ -648,6 +666,20 @@ def _fit_prime_tower(proj: Dict[str, Any], printer: bambu_printers.PrinterProfil
         max_ty = bed_y - y_plus
     new_x = min(max(tx, min_tx), max_tx)
     new_y = min(max(ty, min_ty), max_ty)
+    for zx0, zy0, zx1, zy1 in printer.bed_exclude_zones:
+        cand = {
+            "x_min": new_x - brim,
+            "x_max": new_x + x_plus,
+            "y_min": new_y - brim,
+            "y_max": new_y + y_plus,
+        }
+        if _overlaps_exclude_zone(cand, (zx0, zy0, zx1, zy1)):
+            pushed_x = min(max(zx1 + brim + 1.0, min_tx), max_tx)
+            pushed_y = min(max(zy1 + brim + 1.0, min_ty), max_ty)
+            if abs(pushed_x - new_x) <= abs(pushed_y - new_y) and pushed_x - brim >= zx1:
+                new_x = pushed_x
+            else:
+                new_y = pushed_y
     if abs(new_x - tx) < 1e-6 and abs(new_y - ty) < 1e-6:
         return None
     proj["wipe_tower_x"] = (
@@ -986,6 +1018,17 @@ def audit_3mf(
             if b["z_max"] > bed_z:
                 errors.append(f"Object id={b['object_id']} is {b['z_max']}mm tall; {profile.name} prints up to {bed_z:g}mm.")
                 continue
+            for zx0, zy0, zx1, zy1 in profile.bed_exclude_zones:
+                if _overlaps_exclude_zone(b, (zx0, zy0, zx1, zy1)):
+                    world_verts = b.get("_world_verts") or []
+                    mesh_faces = b.get("_faces") or []
+                    if not mesh_faces or bambu_cad_preview.mesh_overlaps_xy_zone(
+                        world_verts, mesh_faces, (zx0, zy0, zx1, zy1)
+                    ):
+                        errors.append(
+                            f"Object id={b['object_id']} overlaps {profile.name} bed exclusion zone "
+                            f"(X=[{zx0:g}..{zx1:g}], Y=[{zy0:g}..{zy1:g}] filament cutter keepout): {span}"
+                        )
             if not profile.is_multi_nozzle:
                 continue
             if pinned_reach is not None:
@@ -1044,6 +1087,14 @@ def audit_3mf(
                 f"Prime tower (+brim) X=[{prime_tower_bbox['x_min']}..{prime_tower_bbox['x_max']}], "
                 f"Y=[{prime_tower_bbox['y_min']}..{prime_tower_bbox['y_max']}] extends outside the {profile.bed_label} plate."
             )
+        if prime_tower_bbox is not None:
+            for zx0, zy0, zx1, zy1 in profile.bed_exclude_zones:
+                if _overlaps_exclude_zone(prime_tower_bbox, (zx0, zy0, zx1, zy1)):
+                    errors.append(
+                        f"Prime tower (+brim) X=[{prime_tower_bbox['x_min']}..{prime_tower_bbox['x_max']}], "
+                        f"Y=[{prime_tower_bbox['y_min']}..{prime_tower_bbox['y_max']}] overlaps {profile.name} "
+                        f"bed exclusion zone X=[{zx0:g}..{zx1:g}], Y=[{zy0:g}..{zy1:g}]."
+                    )
         if grown_tower is not None:
             side = prime_tower_side_mm(tower_filaments, layer_h_val)
             if (
@@ -1090,7 +1141,7 @@ def audit_3mf(
         "min_gap_mm": min_gap_mm,
         "prime_tower_bbox": prime_tower_bbox,
         "prime_tower_estimate": {"filaments_per_layer": tower_filaments, "bbox": grown_tower} if grown_tower else None,
-        "objects": bboxes,
+        "objects": [{k: v for k, v in b.items() if not k.startswith("_")} for b in bboxes],
         "errors": errors,
         "warnings": warnings,
     }

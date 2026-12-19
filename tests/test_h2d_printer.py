@@ -117,11 +117,12 @@ def test_printer_registry_lookup_reach_and_paint_codes() -> None:
     assert bambu_printers.get_printer("O1D") is h2d
     assert bambu_printers.get_printer("Bambu Lab H2D") is h2d
     assert bambu_printers.printer_from_model("Bambu Lab H2D 0.4 nozzle") is h2d
-    assert bambu_printers.printer_from_model("Bambu Lab H2D Pro 0.4 nozzle") is None  # different machine, not supported
+    assert bambu_printers.printer_from_model("Bambu Lab H2D Pro 0.4 nozzle") is bambu_printers.get_printer("h2d_pro")
+    assert bambu_printers.printer_from_model("Bambu Lab H2D Ultra 0.4 nozzle") is None  # different machine, not supported
     assert bambu_printers.printer_from_model("") is None
     assert bambu_printers.resolve_printer().key == "p2s"
     with pytest.raises(ValueError, match="Unsupported printer"):
-        bambu_printers.get_printer("x1c")
+        bambu_printers.get_printer("unknown_model")
 
     assert h2d.is_multi_nozzle and not bambu_printers.get_printer("p2s").is_multi_nozzle
     assert bambu_printers.reach(h2d, [LEFT]) == {"x_min": 0.0, "x_max": 325.0, "y_min": 0.0, "y_max": 320.0, "z_max": 320.0}
@@ -421,8 +422,8 @@ def test_audit_printer_override_and_unknown_printer(tmp_path: Path) -> None:
             data = src.read(item.filename)
             if item.filename == "Metadata/project_settings.config":
                 proj = json.loads(data)
-                proj["printer_model"] = "Bambu Lab H2D Pro"
-                proj["printer_settings_id"] = "Bambu Lab H2D Pro 0.4 nozzle"
+                proj["printer_model"] = "Bambu Lab H2D Ultra"
+                proj["printer_settings_id"] = "Bambu Lab H2D Ultra 0.4 nozzle"
                 data = json.dumps(proj).encode("utf-8")
             dst.writestr(item, data)
     res = bambu_3mf_pack.audit_3mf(foreign)
@@ -631,7 +632,8 @@ def test_cli_printer_flags_end_to_end(tmp_path: Path) -> None:
     described = json.loads(listing.stdout)["printers"][0]
     assert described["bed_mm"] == [350.0, 320.0, 325.0]
     assert described["all_nozzle_reach_mm"]["x_min"] == 25.0
-    assert _run("bambu_printers.py", "--printer", "x1c").returncode == 2
+    assert _run("bambu_printers.py", "--printer", "x1c").returncode == 0
+    assert _run("bambu_printers.py", "--printer", "unknown_model").returncode == 2
 
     raw_status = tmp_path / "raw_status.json"
     raw_status.write_text(json.dumps(_h2d_raw_status()), encoding="utf-8")
