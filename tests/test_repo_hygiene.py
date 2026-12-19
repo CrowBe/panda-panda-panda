@@ -22,6 +22,8 @@ SCRIPTS = [
     REPO_ROOT / "scripts" / "bambu_printers.py",
     REPO_ROOT / "scripts" / "bambu_hardware.py",
     REPO_ROOT / "scripts" / "bambu_spools.py",
+    REPO_ROOT / "scripts" / "bambu_hms.py",
+    REPO_ROOT / "scripts" / "bambu_log.py",
 ]
 
 

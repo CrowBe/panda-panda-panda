@@ -1,7 +1,7 @@
 ---
 name: panda-panda-panda
 description: "End-to-end Bambu Lab multi-color 3D printing orchestrator backed by deterministic preflight, HueForge oil-painting relief workflows, .3mf packaging, CAD preview receipts, CLI zero-warning slice gates, and stealth background sending. Dynamically discovers live printer and AMS spool state (including missed-RFID seated spools), enforces physical FDM quality gates, verifies zero-warning Bambu Studio CLI slicing with SHA-256 receipts and AMS runway checks, and provides physical recovery runbooks for AMS tangles and tight flexi joints."
-argument-hint: "<status|concept|build|pack|slice|print|guide|hardware|spools|troubleshoot|doctor> [target] [--profile standard|detailed-character|simple-block] [--printer p2s|x1c|x1e|p1s|p1p|a1|a1_mini|h2s|h2d|h2d_pro|h2c] [--nozzle 0.2|0.4|0.6|0.8] [--hotends 1-6] [--preset <preset>] [--host <lan-ip>] [--skip-cad-receipt]"
+argument-hint: "<status|concept|build|pack|slice|print|guide|hardware|spools|log|troubleshoot|doctor> [target] [--profile standard|detailed-character|simple-block] [--printer p2s|x1c|x1e|p1s|p1p|a1|a1_mini|h2s|h2d|h2d_pro|h2c] [--nozzle 0.2|0.4|0.6|0.8] [--hotends 1-6] [--preset <preset>] [--host <lan-ip>] [--skip-cad-receipt]"
 allowed-tools: "Bash(python3 *), Bash(open *), Read, Write, Edit"
 ---
 
@@ -34,7 +34,7 @@ Match the user's request to a canonical verb and execute the corresponding secti
 
 | Verb | Purpose | Mutates printer / GUI |
 |---|---|---|
-| `status` | Query live printer state, temperatures, active job, and loaded AMS slot colors/grams/RFID status | No |
+| `status` | Query live printer state, temperatures, active job, decoded HMS/error alerts, AMS humidity advisories, and loaded AMS slot colors/grams/RFID status | No |
 | `concept` | Generate filament-honest FDM concept renders or HueForge optical previews | No |
 | `build` | Author HueForge oil-painting tiles or CAD/mesh geometry enforcing physical quality tolerances | Local files only |
 | `pack` | Assemble, remap `paint_color`, and audit a `.3mf` plate with bed/Prime Tower collision and nozzle-reach checks | Local files only |
@@ -43,13 +43,14 @@ Match the user's request to a canonical verb and execute the corresponding secti
 | `guide` | Build real-life stop-motion assembly MP4s (standard for multi-part assemblies), looping disconnect GIFs, or offline 60fps WebGL2 3D fallback and render inline in T3 HTML | Local files only |
 | `hardware` | Track parts in `~/.panda-panda-panda/hardware_inventory.json`, look up CAD dimensions and suggest builds from parts on hand | Local files only |
 | `spools` | Track owned filament spools (loaded + off-printer shelf) in `~/.panda-panda-panda/spool_inventory.json`, pin mis-colored/unverified bays, reconcile AMS dropout history, plan minimum-swap palettes, and emit reorder/bay alerts | Local files only |
-| `troubleshoot` | Guided recovery (with inline animated disconnect GIFs when helpful) for AMS tangles/overloads, missed-RFID mapping, spool swaps, standing supports, or tight flexi joints | Guided physical / resume |
+| `log` | Record verified prints, log outcomes/failure modes/HMS codes/fixes, and query local print history and stats in `~/.panda-panda-panda/print_log.json` | Local files only |
+| `troubleshoot` | Decode live HMS or `print_error` codes (`bambu_hms.py`), plan AMS/bed filament drying, and run guided recovery for AMS tangles/overloads, missed-RFID mapping, spool swaps, standing supports, or tight flexi joints | Guided physical / resume |
 | `doctor` | Check `bambu` CLI, Bambu Studio CLI, `cua-driver`, and optional 3D Python libs | No |
 
 ## References
 
 - `references/host-adapter.md` — Script/run-dir resolution, stealth background Bambu Studio interaction, wide-window Device-tab AMS assignment, and dynamic button measurement.
-- `references/workflow.md` — Step-by-step commands for all eleven verbs wired 1-to-1 to `bambu_preflight.py`, `bambu_3mf_pack.py`, `bambu_cad_preview.py`, `bambu_slice_gate.py`, `bambu_measurements.py`, `bambu_fit_test.py`, `bambu_viewer.py`, `bambu_guide.py`, `bambu_hardware.py`, and `bambu_spools.py`.
+- `references/workflow.md` — Step-by-step commands for all twelve verbs wired 1-to-1 to `bambu_preflight.py`, `bambu_3mf_pack.py`, `bambu_cad_preview.py`, `bambu_slice_gate.py`, `bambu_hms.py`, `bambu_log.py`, `bambu_measurements.py`, `bambu_fit_test.py`, `bambu_viewer.py`, `bambu_guide.py`, `bambu_hardware.py`, and `bambu_spools.py`.
 - `references/design-and-cad-rules.md` — HueForge ("oil painting") default recipe, Z-staggered selective HueForge, sculptural quality gates, non-coplanar boolean hygiene, hardware cavities, and preview honesty.
 - `references/printers.md` — Printer profiles for all 11 supported Bambu Lab models (`p2s`, `x1c`, `x1e`, `p1s`, `p1p`, `a1`, `a1_mini`, `h2s`, `h2d`, `h2d_pro`, `h2c`), X1/P1 cutter keepout zones, H2D/H2D Pro/H2C dual-nozzle reach, global AMS slot numbers, and pinning filaments to nozzles with `--ams-status`.
 - `references/slicing-and-ams.md` — Official P2S presets, parent extruder XML metadata, single-pass `paint_color` remapping, flush floors, Arachne guard, multi-set swap-sharing math, and missed-RFID decoding.

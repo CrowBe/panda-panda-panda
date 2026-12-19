@@ -30,6 +30,329 @@ DEFAULT_BAMBU_STUDIO_BIN = Path("/Applications/BambuStudio.app/Contents/MacOS/Ba
 BENIGN_SUCCESS_STRINGS = frozenset({"success", "success.", "ok", "ok."})
 
 
+def _extract_plate_objects(
+    exported_3mf: Path,
+    plate_index: int = 1,
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Extract skip-object identify_id map from Metadata/slice_info.config joined with Metadata/plate_<N>.json."""
+    if not exported_3mf.is_file():
+        return [], []
+    try:
+        with zipfile.ZipFile(exported_3mf, "r") as zf:
+            names = set(zf.namelist())
+            if "Metadata/slice_info.config" not in names:
+                return [], []
+            root = ET.fromstring(zf.read("Metadata/slice_info.config").decode("utf-8"))
+            plate, _ = bambu_preflight._select_plate_from_xml(root, plate_index=plate_index)
+            plate_json_member = f"Metadata/plate_{plate_index}.json"
+            bbox_entries: Optional[List[Dict[str, Any]]] = None
+            if plate_json_member in names:
+                try:
+                    pj = json.loads(zf.read(plate_json_member).decode("utf-8"))
+                    raw_objs = pj.get("bbox_objects")
+                    if isinstance(raw_objs, list):
+                        bbox_entries = [
+                            o for o in raw_objs
+                            if isinstance(o, dict) and str(o.get("name") or "").strip().lower() != "wipe_tower"
+                        ]
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    bbox_entries = None
+    except (zipfile.BadZipFile, OSError, ET.ParseError, UnicodeDecodeError, ValueError):
+        return [], []
+
+    by_name: Dict[str, List[Dict[str, Any]]] = {}
+    if bbox_entries is not None:
+        for entry in bbox_entries:
+            nm = str(entry.get("name") or "").strip()
+            if nm:
+                by_name.setdefault(nm, []).append(entry)
+
+    slice_obj_els = plate.findall("object")
+    slice_name_counts: Dict[str, int] = {}
+    for el in slice_obj_els:
+        nm = str(el.attrib.get("name") or "").strip()
+        slice_name_counts[nm] = slice_name_counts.get(nm, 0) + 1
+
+    plate_objects: List[Dict[str, Any]] = []
+    notes: List[str] = []
+    for el in slice_obj_els:
+        raw_id = el.attrib.get("identify_id")
+        identify_id: Optional[int] = None
+        if raw_id is not None:
+            try:
+                identify_id = int(str(raw_id).strip())
+            except ValueError:
+                identify_id = None
+        name = str(el.attrib.get("name") or "").strip()
+        skipped = str(el.attrib.get("skipped", "false")).strip().lower() == "true"
+
+        bbox_mm: Optional[List[float]] = None
+        pick_id: Optional[int] = None
+        if bbox_entries is None:
+            bbox_status = "unavailable"
+        else:
+            matches = by_name.get(name) or []
+            if len(matches) == 1 and slice_name_counts.get(name, 0) == 1:
+                m = matches[0]
+                raw_bbox = m.get("bbox")
+                if isinstance(raw_bbox, list) and len(raw_bbox) == 4:
+                    try:
+                        vals = [round(float(v), 2) for v in raw_bbox]
+                        if all(math.isfinite(v) for v in vals):
+                            bbox_mm = vals
+                    except (TypeError, ValueError):
+                        bbox_mm = None
+                if m.get("id") is not None:
+                    try:
+                        pick_id = int(m["id"])
+                    except (TypeError, ValueError):
+                        pick_id = None
+                bbox_status = "matched"
+            elif len(matches) > 1 or slice_name_counts.get(name, 0) > 1:
+                bbox_status = "ambiguous"
+                msg = f"Ambiguous plate_{plate_index}.json bbox mapping for duplicate object name {name!r}."
+                if msg not in notes:
+                    notes.append(msg)
+            else:
+                bbox_status = "unmatched"
+
+        plate_objects.append(
+            {
+                "identify_id": identify_id,
+                "pick_id": pick_id,
+                "name": name,
+                "skipped": skipped,
+                "bbox_mm": bbox_mm,
+                "bbox_status": bbox_status,
+            }
+        )
+    return plate_objects, notes
+
+
+def _extract_waste_and_cost(
+    exported_3mf: Path,
+    plate_index: int = 1,
+    total_weight_g: Optional[float] = None,
+    reconciled_slot_grams: Optional[Mapping[int, float]] = None,
+    reconciled_trusted: bool = True,
+) -> Dict[str, Any]:
+    """Stream plate_<N>.gcode line-by-line for model vs flush/prime-tower waste grams and estimate filament cost."""
+    unavailable: Dict[str, Any] = {
+        "waste_available": False,
+        "cost_available": False,
+        "total_g": round(float(total_weight_g), 2) if isinstance(total_weight_g, (int, float)) else None,
+        "model_g": None,
+        "flush_g": None,
+        "prime_tower_g": None,
+        "waste_g": None,
+        "waste_ratio_pct": None,
+        "estimated_filament_cost_usd": None,
+        "cost_source": "unavailable",
+    }
+    if not exported_3mf.is_file():
+        return unavailable
+
+    # Stream G-code extrusion per tool directly from the zip stream (no full-file buffering).
+    densities: List[float] = []
+    diameters: List[float] = []
+    relative_ext = False
+    abs_e = 0.0
+    in_flush = False
+    in_tower = False
+    active_tool = 0
+    flush_mm_by_tool: Dict[int, float] = {}
+    tower_mm_by_tool: Dict[int, float] = {}
+    total_mm_by_tool: Dict[int, float] = {}
+    has_ext_moves = False
+    est_cost: Optional[float] = None
+    cost_source = "unavailable"
+
+    try:
+        with zipfile.ZipFile(exported_3mf, "r") as zf:
+            names = set(zf.namelist())
+            gcode_member = f"Metadata/plate_{plate_index}.gcode"
+            proj_costs: List[Optional[float]] = []
+            if "Metadata/project_settings.config" in names:
+                try:
+                    proj = json.loads(zf.read("Metadata/project_settings.config").decode("utf-8"))
+                    for c in proj.get("filament_cost") or []:
+                        try:
+                            val = float(c)
+                            proj_costs.append(val if (math.isfinite(val) and val > 0.0) else None)
+                        except (TypeError, ValueError):
+                            proj_costs.append(None)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    pass
+
+            slot_grams: Dict[int, float] = {}
+            if reconciled_slot_grams is not None:
+                if reconciled_trusted:
+                    for fid, ug in reconciled_slot_grams.items():
+                        try:
+                            f_id = int(fid)
+                            g_val = float(ug)
+                            if f_id > 0 and math.isfinite(g_val) and g_val > 0.0:
+                                slot_grams[f_id] = g_val
+                        except (TypeError, ValueError):
+                            pass
+            elif "Metadata/slice_info.config" in names:
+                try:
+                    root = ET.fromstring(zf.read("Metadata/slice_info.config").decode("utf-8"))
+                    plate, _ = bambu_preflight._select_plate_from_xml(root, plate_index=plate_index)
+                    for fel in plate.findall("filament"):
+                        try:
+                            fid = int(fel.attrib.get("id", "0"))
+                            ug = float(fel.attrib.get("used_g", "0"))
+                            if fid > 0 and math.isfinite(ug) and ug > 0:
+                                slot_grams[fid] = ug
+                        except ValueError:
+                            pass
+                except (ET.ParseError, ValueError, UnicodeDecodeError):
+                    pass
+
+            if slot_grams and proj_costs:
+                total_usd = 0.0
+                all_priced = True
+                for fid, grams in slot_grams.items():
+                    rate = proj_costs[fid - 1] if fid - 1 < len(proj_costs) else None
+                    if rate is None:
+                        all_priced = False
+                        break
+                    total_usd += (grams / 1000.0) * rate
+                if all_priced:
+                    est_cost = round(total_usd, 2)
+                    cost_source = "reconciled_profile" if reconciled_slot_grams is not None else "project_profile"
+            elif (
+                reconciled_slot_grams is None
+                and isinstance(total_weight_g, (int, float))
+                and total_weight_g > 0
+                and proj_costs
+                and proj_costs[0] is not None
+            ):
+                est_cost = round((float(total_weight_g) / 1000.0) * proj_costs[0], 2)
+                cost_source = "project_profile"
+
+            if gcode_member not in names:
+                return {
+                    **unavailable,
+                    "cost_available": est_cost is not None,
+                    "estimated_filament_cost_usd": est_cost,
+                    "cost_source": cost_source,
+                }
+
+            with zf.open(gcode_member, "r") as gcode_stream:
+                for raw_bytes in gcode_stream:
+                    line = raw_bytes.decode("utf-8", errors="replace").strip()
+                    if not line:
+                        continue
+                    if line.startswith(";"):
+                        if not densities:
+                            m_den = bambu_preflight._RE_DENSITY_HEADER.match(line)
+                            if m_den:
+                                densities = bambu_preflight._parse_header_floats(m_den.group(1))
+                                continue
+                        if not diameters:
+                            m_dia = bambu_preflight._RE_DIAMETER_HEADER.match(line)
+                            if m_dia:
+                                diameters = bambu_preflight._parse_header_floats(m_dia.group(1))
+                                continue
+                        if line == "; FLUSH_START":
+                            in_flush = True
+                        elif line == "; FLUSH_END":
+                            in_flush = False
+                        elif line.startswith("; FEATURE:"):
+                            feat = line.split(":", 1)[1].strip().lower()
+                            in_tower = feat == "prime tower"
+                        continue
+
+                    code = line.split(";", 1)[0].strip()
+                    if not code:
+                        continue
+                    if bambu_preflight._RE_M83_CMD.match(code):
+                        relative_ext = True
+                        continue
+                    if bambu_preflight._RE_M82_CMD.match(code):
+                        relative_ext = False
+                        continue
+                    m_g92 = bambu_preflight._RE_G92_CMD.match(code)
+                    if m_g92:
+                        m_e = bambu_preflight._RE_E_PARAM.search(m_g92.group(1))
+                        if m_e:
+                            abs_e = float(m_e.group(1))
+                        continue
+                    m_m620 = bambu_preflight._RE_M620_CMD.match(code)
+                    if m_m620:
+                        m_slot = bambu_preflight._RE_M620_SLOT.search(m_m620.group(1).strip())
+                        if m_slot:
+                            s_idx = int(m_slot.group(1))
+                            if s_idx < 255 and s_idx not in bambu_preflight.GCODE_UNLOAD_SENTINELS:
+                                active_tool = s_idx
+                        continue
+                    m_tool = bambu_preflight._RE_TOOL_CMD.match(code)
+                    if m_tool:
+                        t_idx = int(m_tool.group(1))
+                        if t_idx < 255 and t_idx not in bambu_preflight.GCODE_UNLOAD_SENTINELS:
+                            active_tool = t_idx
+                        continue
+                    m_mv = bambu_preflight._RE_EXT_MOVE_CMD.match(code)
+                    if m_mv:
+                        m_e = bambu_preflight._RE_E_PARAM.search(m_mv.group(1))
+                        if m_e:
+                            e_val = float(m_e.group(1))
+                            delta = e_val if relative_ext else (e_val - abs_e)
+                            if not relative_ext:
+                                abs_e = e_val
+                            if delta != 0.0:
+                                if delta > 0.0:
+                                    has_ext_moves = True
+                                total_mm_by_tool[active_tool] = total_mm_by_tool.get(active_tool, 0.0) + delta
+                                if in_flush:
+                                    flush_mm_by_tool[active_tool] = flush_mm_by_tool.get(active_tool, 0.0) + delta
+                                elif in_tower:
+                                    tower_mm_by_tool[active_tool] = tower_mm_by_tool.get(active_tool, 0.0) + delta
+    except (zipfile.BadZipFile, OSError):
+        return unavailable
+
+    if not has_ext_moves:
+        return {
+            **unavailable,
+            "cost_available": est_cost is not None,
+            "estimated_filament_cost_usd": est_cost,
+            "cost_source": cost_source,
+        }
+
+    def _sum_tool_grams(mm_map: Dict[int, float]) -> float:
+        total_g = 0.0
+        for tid, net_mm in mm_map.items():
+            if net_mm <= 0.0:
+                continue
+            dia = diameters[tid] if tid < len(diameters) else (diameters[0] if diameters else bambu_preflight.DEFAULT_FILAMENT_DIAMETER_MM)
+            dens = densities[tid] if tid < len(densities) else (densities[0] if densities else bambu_preflight.DEFAULT_FILAMENT_DENSITY_G_CM3)
+            total_g += bambu_preflight._mm_to_grams(net_mm, dia, dens)
+        return round(total_g, 2)
+
+    flush_g = _sum_tool_grams(flush_mm_by_tool)
+    tower_g = _sum_tool_grams(tower_mm_by_tool)
+    parsed_total_g = _sum_tool_grams(total_mm_by_tool)
+    eff_total_g = round(float(total_weight_g), 2) if isinstance(total_weight_g, (int, float)) and total_weight_g > 0 else parsed_total_g
+    waste_g = round(min(eff_total_g, flush_g + tower_g), 2)
+    model_g = round(max(0.0, eff_total_g - waste_g), 2)
+    ratio = round((waste_g / eff_total_g) * 100.0, 1) if eff_total_g > 0 else 0.0
+
+    return {
+        "waste_available": True,
+        "cost_available": est_cost is not None,
+        "total_g": eff_total_g,
+        "model_g": model_g,
+        "flush_g": flush_g,
+        "prime_tower_g": tower_g,
+        "waste_g": waste_g,
+        "waste_ratio_pct": ratio,
+        "estimated_filament_cost_usd": est_cost,
+        "cost_source": cost_source,
+    }
+
+
 def _extract_slice_info_metrics(exported_3mf: Path, plate_index: Optional[int] = None) -> Dict[str, Any]:
     """Parse prediction_seconds and weight_g from Metadata/slice_info.config inside a sliced .gcode.3mf."""
     if not exported_3mf.is_file():
@@ -636,6 +959,34 @@ def run_slice_gate(
     if preview_err:
         blockers.append(preview_err)
 
+    advisories: List[str] = []
+    slice_succeeded = cli_returncode == 0 and (not slice_summary or slice_summary.get("return_code") == 0)
+    if slice_succeeded and exported_3mf.is_file():
+        plate_objects, obj_notes = _extract_plate_objects(exported_3mf, plate_index=resolved_plate)
+        advisories.extend(obj_notes)
+        rec_grams_arg: Optional[Dict[int, float]] = None
+        rec_trusted = True
+        if reconciled_grams is not None:
+            rec_grams_arg = reconciled_grams.grams
+            # If reconciliation warned that G-code parsing failed or fell back under ambiguity, don't trust slot cost.
+            rec_trusted = bool(reconciled_grams.grams) and not any(
+                "retaining slice metadata" in w.lower() or "implausible" in w.lower()
+                for w in (reconciled_grams.warnings or [])
+            )
+        elif slice_summary.get("filaments"):
+            rec_grams_arg = {}
+            rec_trusted = False
+        waste_and_cost = _extract_waste_and_cost(
+            exported_3mf,
+            plate_index=resolved_plate,
+            total_weight_g=slice_summary.get("weight_g"),
+            reconciled_slot_grams=rec_grams_arg,
+            reconciled_trusted=rec_trusted,
+        )
+    else:
+        plate_objects = []
+        waste_and_cost = _extract_waste_and_cost(Path(""), plate_index=resolved_plate, total_weight_g=None)
+
     runway_report: Optional[Dict[str, Any]] = None
     if (check_runway or status_file) and result_json_path.is_file():
         try:
@@ -680,6 +1031,7 @@ def run_slice_gate(
                 blockers.extend(runway_report["blockers"])
             elif runway_report["verdict"] == "UNKNOWN_RUNWAY":
                 warnings.extend(runway_report["warnings"])
+            advisories.extend(runway_report.get("advisories") or [])
         except Exception as exc:
             blockers.append(f"AMS runway check failed: {exc}")
 
@@ -703,6 +1055,7 @@ def run_slice_gate(
         "color_profile": color_profile,
         "export_3mf_arg": export_rel,
         "exported_3mf_path": str(exported_3mf.resolve()) if exported_3mf.is_file() else None,
+        "exported_3mf_sha256": sha256_file(exported_3mf) if exported_3mf.is_file() else None,
         "plate_preview_png": str(plate_preview.resolve()) if plate_preview else None,
         "cli_command": cli_command,
         "cli_returncode": cli_returncode,
@@ -710,9 +1063,12 @@ def run_slice_gate(
         "assembly_receipt": asm_info,
         "payload_budget": payload_budget,
         "slice_summary": slice_summary,
+        "plate_objects": plate_objects,
+        "waste_and_cost": waste_and_cost,
         "runway": runway_report,
         "blockers": blockers,
         "warnings": warnings,
+        "advisories": advisories,
     }
 
     target_verdict = verdict_out or (output_dir / "slice-gate-verdict.json")

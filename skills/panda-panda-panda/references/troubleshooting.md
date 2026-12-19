@@ -2,6 +2,18 @@
 
 Follow these exact recovery steps when a live print pauses or a finished print has tight articulated joints.
 
+## 0. Decode any HMS / `print_error` code or wet AMS advisory first
+
+Before guessing a fix, run `bambu_hms.py` on the live `status.json` or raw code (reads local Bambu Studio `hms_en_*.json` catalogs first, then falls back to the built-in offline catalog and runbooks):
+
+```bash
+python3 scripts/bambu_hms.py inspect-status --status-file out/status.json
+python3 scripts/bambu_hms.py decode 0700-8006
+python3 scripts/bambu_hms.py drying-plan --material petg --ams-type ams_2_pro --printer p2s
+```
+
+If an enclosed AMS reports high humidity (`humidity_index` 1-2 or `humidity_pct >= 45%` with hygroscopic PETG/TPU/PA/ABS/ASA/PC loaded), dry the spool before printing stringy or brittle parts. Never run an enclosed bed-drying cycle on an open-frame printer (`a1`, `a1_mini`, `p1p`).
+
 ## 1. AMS motor overload / filament tangle (`0700-8006`, `0700-8007`, `0700-8010`)
 
 Symptom: Printer pauses with "Unable to feed filament into the extruder" or AMS slot overload / tangled spool warning while a print is active.

@@ -293,3 +293,37 @@ python3 "$SCRIPTS_ROOT/bambu_spools.py" add \
   --status ordered \
   --arrives "$ETA_YYYY_MM_DD"
 ```
+
+## 12. `log` - Local print history, HMS decoding, and drying plans
+
+Keep `${PPP_HOME:-$HOME/.panda-panda-panda}/print_log.json` out of git. `bambu_slice_gate.py slice` now writes `plate_objects` (object `identify_id` + `plate_<N>.json` `pick_id` + `bbox_mm` for mid-print Skip Objects), `waste_and_cost` (model vs flush/prime-tower waste grams and estimated USD cost), `exported_3mf_sha256`, and non-blocking `advisories` (wet AMS bays, non-fatal HMS codes) into `slice-gate-verdict.json`.
+
+```bash
+set -euo pipefail
+SCRIPTS_ROOT="${PPP_SCRIPTS_DIR:-${PPP_HOME:-$HOME/.panda-panda-panda}/scripts}"
+
+# Decode an HMS or print_error code, or inspect all active alerts from live status.json
+python3 "$SCRIPTS_ROOT/bambu_hms.py" decode 0700-8006
+python3 "$SCRIPTS_ROOT/bambu_hms.py" inspect-status --status-file "$PPP_RUN_DIR/status.json"
+
+# Plan a hardware-safe drying cycle (AMS 2 Pro / AMS HT active drying vs enclosed bed fallback)
+python3 "$SCRIPTS_ROOT/bambu_hms.py" drying-plan --material petg --ams-type ams_2_pro --printer p2s
+
+# Record a verified print from a PROCEED slice verdict and sliced .gcode.3mf
+python3 "$SCRIPTS_ROOT/bambu_log.py" record \
+  --from-3mf "$SLICE_OUT_DIR/plate.gcode.3mf" \
+  --slice-verdict "$SLICE_OUT_DIR/slice-gate-verdict.json" \
+  --job-key "${JOB_KEY:-}"
+
+# Record the final outcome, failure mode, HMS codes, and verified fix
+python3 "$SCRIPTS_ROOT/bambu_log.py" update-outcome \
+  --id "$PRINT_LOG_ID" \
+  --outcome failed \
+  --failure-mode adhesion_lift \
+  --hms-code 0700-8006 \
+  --fix "Added 5mm outer brim and cleaned textured PEI plate"
+
+# Query prior prints or review fleet success rates and recurring fixes
+python3 "$SCRIPTS_ROOT/bambu_log.py" query --printer p1s --material PETG
+python3 "$SCRIPTS_ROOT/bambu_log.py" stats
+```

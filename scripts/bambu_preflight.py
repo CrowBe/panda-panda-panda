@@ -23,6 +23,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
+import bambu_hms  # noqa: E402
 import bambu_printers  # noqa: E402
 
 
@@ -357,6 +358,35 @@ def normalize_printer_status(raw: Dict[str, Any], printer: Optional[str] = None)
                     "remain_unknown": remain_unknown,
                 }
             )
+        # Optional per-AMS humidity & temperature telemetry (never conflate missing sensors with dry/OK).
+        raw_hum_idx = unit.get("humidity")
+        hum_idx: Optional[int] = None
+        if raw_hum_idx not in (None, ""):
+            parsed_idx = _safe_int(raw_hum_idx, -1)
+            if parsed_idx > 0:
+                hum_idx = parsed_idx
+        raw_hum_pct = unit.get("humidity_raw")
+        hum_pct: Optional[float] = None
+        if raw_hum_pct not in (None, ""):
+            try:
+                v_pct = float(raw_hum_pct)
+                if math.isfinite(v_pct) and 0.0 <= v_pct <= 100.0:
+                    hum_pct = round(v_pct, 1)
+            except (TypeError, ValueError):
+                hum_pct = None
+        raw_temp = unit.get("temp")
+        unit_temp_c: Optional[float] = None
+        if raw_temp not in (None, ""):
+            try:
+                v_temp = float(raw_temp)
+                if math.isfinite(v_temp):
+                    unit_temp_c = round(v_temp, 1)
+            except (TypeError, ValueError):
+                unit_temp_c = None
+        unit_materials = [
+            s["type"] for s in slots if s["slot"] in unit_slots and s.get("present") and s.get("type")
+        ]
+        hum_eval = bambu_hms.evaluate_unit_humidity(unit_info["type"], hum_idx, hum_pct, unit_materials)
         units.append(
             {
                 "ams_id": ams_id,
@@ -366,6 +396,11 @@ def normalize_printer_status(raw: Dict[str, Any], printer: Optional[str] = None)
                 "slots": unit_slots,
                 "nozzle": nozzle.label if nozzle else None,
                 "extruder": nozzle.extruder if nozzle else None,
+                "humidity_index": hum_idx,
+                "humidity_pct": hum_pct,
+                "temp_c": unit_temp_c,
+                "humidity_status": hum_eval["humidity_status"],
+                "humidity_advisories": hum_eval["advisories"],
             }
         )
 
@@ -438,9 +473,19 @@ def normalize_printer_status(raw: Dict[str, Any], printer: Optional[str] = None)
 
     job = raw.get("job") or {}
     temps = raw.get("temperatures") or {}
+    err_info = bambu_hms.decode_status_errors(raw)
+    pe_int = _safe_int(raw.get("print_error"), 0)
+    if pe_int == 0 and err_info["print_error_decoded"] and err_info["print_error_decoded"].get("raw_hex"):
+        try:
+            pe_int = int(err_info["print_error_decoded"]["raw_hex"], 16)
+        except ValueError:
+            pe_int = 0
     return {
         "state": str(raw.get("state") or "UNKNOWN"),
-        "print_error": _safe_int(raw.get("print_error"), 0),
+        "print_error": pe_int,
+        "print_error_decoded": err_info["print_error_decoded"],
+        "hms_telemetry_present": err_info["hms_telemetry_present"],
+        "hms_alerts": err_info["hms_alerts"],
         "printer": {
             "name": str(printer_raw.get("name") or ""),
             "model": str(printer_raw.get("model") or ""),
@@ -1072,6 +1117,7 @@ def evaluate_runway(
     checks: List[Dict[str, Any]] = []
     blockers: List[str] = []
     warnings: List[str] = []
+    advisories: List[str] = []
 
     device = status.get("printer") or {}
     model_profile = bambu_printers.printer_from_model(device.get("model"))
@@ -1180,6 +1226,30 @@ def evaluate_runway(
             }
         )
 
+    # Surface active HMS / print_error diagnostics and wet AMS bay advisories without conflating them with UNKNOWN_RUNWAY.
+    pe_decoded = status.get("print_error_decoded")
+    if isinstance(pe_decoded, Mapping) and pe_decoded.get("severity") == "fatal":
+        blockers.append(f"Active fatal printer error {pe_decoded.get('code')}: {pe_decoded.get('description')}")
+    elif isinstance(pe_decoded, Mapping) and pe_decoded.get("severity") in ("serious", "common"):
+        advisories.append(f"Active printer error {pe_decoded.get('code')}: {pe_decoded.get('description')}")
+
+    for alert in status.get("hms_alerts") or []:
+        if not isinstance(alert, Mapping):
+            continue
+        if alert.get("severity") == "fatal":
+            blockers.append(f"Active fatal HMS alert {alert.get('code')}: {alert.get('description')}")
+        else:
+            advisories.append(f"Active HMS alert {alert.get('code')}: {alert.get('description')}")
+
+    required_slot_set = set(required_grams)
+    for unit in status.get("ams_units") or []:
+        if not isinstance(unit, Mapping):
+            continue
+        unit_slot_nums = set(int(s) for s in (unit.get("slots") or []))
+        if unit_slot_nums & required_slot_set and unit.get("humidity_status") == "warning":
+            for msg in unit.get("humidity_advisories") or []:
+                advisories.append(f"AMS {unit.get('label', '?')}: {msg}")
+
     verdict = "BLOCKED" if blockers else ("UNKNOWN_RUNWAY" if warnings else "PROCEED")
     return {
         "verdict": verdict,
@@ -1187,6 +1257,7 @@ def evaluate_runway(
         "checks": checks,
         "blockers": blockers,
         "warnings": warnings,
+        "advisories": advisories,
     }
 
 

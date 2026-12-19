@@ -155,6 +155,16 @@ python3 scripts/bambu_spools.py reconcile-history
 
 # Deduct filament usage from a sliced .gcode.3mf (or manually with --id + --grams)
 python3 scripts/bambu_spools.py log-usage --from-3mf out/slice/plate.gcode.3mf --ams-status out/status.json
+
+# Decode Bambu HMS / print_error codes with recovery runbooks, or plan AMS/bed drying
+python3 scripts/bambu_hms.py decode 0700-8006
+python3 scripts/bambu_hms.py inspect-status --status-file out/status.json
+python3 scripts/bambu_hms.py drying-plan --material petg --ams-type ams_2_pro --printer p2s
+
+# Record a verified print, log outcomes/fixes, and query local print history
+python3 scripts/bambu_log.py record --from-3mf out/slice/plate.gcode.3mf --slice-verdict out/slice/slice-gate-verdict.json
+python3 scripts/bambu_log.py update-outcome --id <entry-id> --outcome failed --failure-mode adhesion_lift --fix "5mm outer brim"
+python3 scripts/bambu_log.py stats
 ```
 
 ## Requirements
@@ -447,7 +457,7 @@ python3 scripts/bambu_guide.py render-webgl \
 
 ## Agent skill
 
-Running `./install.sh` installs the `panda-panda-panda` skill for Claude Code and Codex. It routes natural-language requests through eleven verbs (`status`, `concept`, `build`, `pack`, `slice`, `print`, `guide`, `hardware`, `spools`, `troubleshoot`, `doctor`), wires each step to the scripts in `scripts/`, checks both your local spool shelf and hardware drawer during ideation and CAD authoring, displays animated assembly and disconnect guides automatically after prints with post-print steps, and includes physical recovery runbooks for AMS feeder overloads (`0700-8006`, `0700-8007`, `0700-8010`), 30-second AMS 2 Pro spool swaps, and tight print-in-place flexi joints.
+Running `./install.sh` installs the `panda-panda-panda` skill for Claude Code and Codex. It routes natural-language requests through twelve verbs (`status`, `concept`, `build`, `pack`, `slice`, `print`, `guide`, `hardware`, `spools`, `log`, `troubleshoot`, `doctor`), wires each step to the scripts in `scripts/`, decodes live HMS alerts and AMS humidity telemetry, reports per-object skip-object pick maps and flush/prime-tower waste & cost in slice verdicts, checks both your local spool shelf and hardware drawer during ideation and CAD authoring, tracks local print outcomes and fixes in `~/.panda-panda-panda/print_log.json`, displays animated assembly and disconnect guides automatically after prints with post-print steps, and includes physical recovery runbooks for AMS feeder overloads (`0700-8006`, `0700-8007`, `0700-8010`), 30-second AMS 2 Pro spool swaps, and tight print-in-place flexi joints.
 
 ## Repository layout
 
@@ -467,10 +477,12 @@ panda-panda-panda/
 │   ├── bambu_{p2s,x1c,x1e,p1s,p1p,a1,a1_mini,h2s,h2d,h2d_pro,h2c}_project_settings_template.json
 │   └── bambu_h2c_{0.2,0.6,0.8}_project_settings_template.json
 ├── scripts/                                    # Pure Python 3.9+ stdlib (zero pip deps)
-│   ├── bambu_preflight.py                      # doctor, live AMS status + missed-RFID decoding, runway
+│   ├── bambu_preflight.py                      # doctor, live AMS status + HMS/humidity/missed-RFID decoding, runway
 │   ├── bambu_3mf_pack.py                       # .3mf packager (auto-brim, modes, pause-z), paint remapper, auditor
 │   ├── bambu_cad_preview.py                    # FDM physics linter (incl. cutter keepout) + multi-view/cut PNG + SHA-256 receipt
-│   ├── bambu_slice_gate.py                     # Bambu Studio CLI zero-warning gate + slice_info.config parser
+│   ├── bambu_slice_gate.py                     # Bambu Studio CLI zero-warning gate + skip-object pick map + waste/cost breakdown
+│   ├── bambu_hms.py                            # 16-hex HMS & 8-hex print_error decoder, recovery runbooks, AMS humidity/drying planner
+│   ├── bambu_log.py                            # atomic local print history, outcome tracker, and failure-fix memory
 │   ├── bambu_measurements.py                   # measurement provenance ledger, ISO/fit/hardware tables, empirical history
 │   ├── bambu_fit_test.py                       # 5-step labeled bore/slot/peg tolerance coupon STL generator (--nozzle aware)
 │   ├── bambu_viewer.py                         # offline localhost WebGL2 3D viewer (AMS colors, cut slider, finding pins)
@@ -503,6 +515,8 @@ panda-panda-panda/
 └── tests/
     ├── test_a1_printer.py
     ├── test_bambu_hardware.py
+    ├── test_bambu_hms.py
+    ├── test_bambu_log.py
     ├── test_bambu_spools.py
     ├── test_bambu_tools.py
     ├── test_cad_lib.py
