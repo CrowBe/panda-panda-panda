@@ -1,5 +1,7 @@
 import {Renderer, bounds, camera} from './renderer.js';
 import {assemblyPanel} from './assembly.js';
+import {mount as motion} from './motion.js';
+import {mount as stress} from './stress.js';
 
 const $ = id => document.getElementById(id);
 const all = selector => document.querySelectorAll(selector);
@@ -133,6 +135,7 @@ function changed() {
   $('answer').textContent='';
   $('empty').hidden = !!scene.instances.length;
   $('export').disabled = !scene.instances.length || head.read_only;
+  $('motion').disabled = $('stress').disabled = $('export').disabled;
   document.querySelector('[data-panel=assembly]').disabled = $('export').disabled;
   pose = null;
   assembly.changed(scene);
@@ -181,6 +184,13 @@ $('history').onclick = () => {
   $('revisions').showModal();
 };
 all('[data-close]').forEach(node => node.onclick=()=>node.closest('dialog').close());
+for (const [name, mount] of Object.entries({motion, stress})) {
+  const dialog = $(name+'Dialog'), container = dialog.querySelector('div');
+  $(name).onclick = () => {
+    dialog.showModal();
+    if (!container.childElementCount) mount(container, snapshot, options => request(name,{...payload(),options}));
+  };
+}
 all('dialog').forEach(d=>d.addEventListener('close',()=>d.querySelector('[role=alert]')?.remove()));
 $('export').onclick=()=>$('downloads').showModal();
 all('[data-format]').forEach(node => node.onclick=()=>{

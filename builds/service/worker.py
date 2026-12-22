@@ -51,6 +51,15 @@ def compute(action, args, design, sources):
         return _checks(scene)
     if action == 'instructions':
         return instructions(scene)
+    if action == 'motion':
+        from builds.analysis.motion import calculate
+        return calculate(scene, args['options'])
+    if action == 'stress':
+        from builds.analysis.stress import calculate
+        estimate = calculate(scene, args['options'])
+        # The mesh map is for the editor. Chat clients need the convergence report and values.
+        del estimate['surface']
+        return estimate
     if action == 'export_model':
         fmt = args['format']
         raw = patterns_pdf(scene, args['base_revision']) if fmt == 'patterns' else export_model(scene, fmt)
@@ -74,7 +83,9 @@ def _child():
     except Exception as exc:
         # Kernel and parser errors can include absolute paths or the entire input.
         reason = 'Check units, edits, constraints, supported geometry and format.'
-        if 'protected or derived' in str(exc):
+        if isinstance(exc, ImportError):
+            reason = 'Missing optional engine. Check the installed Builds and analysis requirements.'
+        elif 'protected or derived' in str(exc):
             reason = 'A protected or derived dimension cannot be changed.'
         elif 'constraint failed' in str(exc):
             reason = 'The edit violates a design constraint.'

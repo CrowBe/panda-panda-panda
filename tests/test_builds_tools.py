@@ -89,6 +89,28 @@ def test_same_browser_stdio_and_http_edit(service, api, tmp_path):
         assert owner.get(path).json()['design']['dimensions']['left_width'] == 42
 
 
+@pytest.mark.parametrize('action,example,options', [
+    ('motion', 'organizer', dict(mode='sweep', joint='lift', target=55)),
+    ('stress', 'beam', dict(instance='beam', fixed_face='-X', loaded_face='+X', direction='-Z',
+                            force_n=0.5, modulus_mpa=2000, poisson=0.3)),
+])
+def test_analysis_jobs_bind_estimates_to_the_saved_revision(service, action, example, options):
+    pytest.importorskip('mujoco' if action == 'motion' else 'skfem')
+    app, client = service
+    connect(app)
+    with client('maker') as owner:
+        path = publish(owner, Path(f'examples/{example}.json').read_bytes())
+        base = owner.get(path).json()['revision_id']
+        args = dict(project=path.split('/')[-1], base_revision=base, request_id='simulate', options=options)
+        job = finish(owner, rpc(owner, action, args))
+        assert job['state'] == 'completed' and job['base_revision'] == base
+        if action == 'motion':
+            assert job['result']['frames'][-1]['position'] == pytest.approx(55)
+        else:
+            assert job['result']['deflection_mm'] == pytest.approx(.8, rel=.05)
+        assert owner.get(path + '/history').json() == [base]
+
+
 def test_worker_results_and_acl(service):
     app, client = service
     connect(app)

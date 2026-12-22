@@ -1,0 +1,6 @@
+# Optional Python 3.12 solvers for the Builds editor and MCP workers.
+-r requirements-builds.txt
+mujoco==4.2.0
+scikit-fem==12.0.2
+scipy==1.18.1
+numpy==2.5.5

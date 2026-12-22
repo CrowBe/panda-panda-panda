@@ -62,6 +62,10 @@ class Restore(Work):
     revision: Revision
 
 
+class Analysis(Work):
+    options: dict
+
+
 class Patch(Work):
     edits: list[Edit] = Field(min_length=1, max_length=64)
     sources: dict[StepName, str] = Field(default_factory=dict, max_length=64)
@@ -115,6 +119,8 @@ TOOLS = {
     'download_export': (Job, 'Offer a completed export_model job as a file on supported connections. Repeat for a fresh download.'),
     'inspect_model': (Work, 'Get located static printability findings using editor defaults, not live workshop or strength checks.'),
     'instructions': (Work, 'Get the assembly sequence, parts and supported cuts. Local hardware stock is unknown.'),
+    'motion': (Analysis, 'Sample a hinge or slider. For a sweep use options {mode:"sweep", joint, target} in degrees or mm. For mode "dynamic" supply joint, mass_kg, inertia_kg_m2, timestep_s, duration_s, gravity_m_s2, push (N or N·m), contact (report_only or frictionless). Contacts approximate bounding boxes.'),
+    'stress': (Analysis, 'Estimate a slender rectangular or width-tapered beam, not a load rating. Example options: {"instance":"beam","fixed_face":"-X","loaded_face":"+X","direction":"-Z","force_n":0.5,"modulus_mpa":2000,"poisson":0.3}. Confirm material and load first.'),
     'export_model': (Export, 'Generate base64 model bytes or a flat-pattern PDF for supported panels. Requires export access.'),
     'job_status': (Job, 'Read your job state and result. Only completed saves have a new revision_id.'),
     'cancel_job': (Job, 'Cancel your running or uncollected job. Repeating returns its current state.'),
