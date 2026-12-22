@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "unit": "mm",
+  "dimensions": {
+    "left_width": 40, "right_width": 40, "depth": 51,
+    "cup_width": 42, "socket_width": {"ref": "cup_width", "offset": 1},
+    "cup_inside": {"ref": "cup_width", "offset": -4}, "floor": 3
+  },
+  "protected": ["floor"],
+  "constraints": [
+    {"left": "left_width", "op": "<=", "right": 45},
+    {"left": "right_width", "op": "<=", "right": 45},
+    {"left": "cup_width", "op": "<=", "right": 44},
+    {"left": "depth", "op": "<=", "right": 54}
+  ],
+  "parts": {
+    "organizer": {
+      "kernel": "build123d", "color": "#486C76",
+      "features": [
+        {"id": "shell", "op": "extrude", "profile": {"type": "rect", "width": 150, "depth": 64, "radius": 8}, "height": 23},
+        {"id": "rim", "op": "fillet", "radius": 1.5},
+        {"id": "left", "op": "extrude", "mode": "cut", "profile": {"type": "rect", "width": "left_width", "depth": "depth", "radius": 5}, "height": 22, "at": [-48, 0, "floor"]},
+        {"id": "right", "op": "extrude", "mode": "cut", "profile": {"type": "rect", "width": "right_width", "depth": "depth", "radius": 5}, "height": 22, "at": [0, 0, "floor"]},
+        {"id": "socket", "op": "extrude", "mode": "cut", "profile": {"type": "rect", "width": "socket_width", "depth": 53, "radius": 5.5}, "height": 22, "at": [48, 0, "floor"]}
+      ]
+    },
+    "cup": {
+      "kernel": "build123d", "color": "#ED9951",
+      "features": [
+        {"id": "body", "op": "extrude", "profile": {"type": "rect", "width": "cup_width", "depth": 52, "radius": 5}, "height": 31},
+        {"id": "lip", "op": "fillet", "radius": 0.8},
+        {"id": "inside", "op": "extrude", "mode": "cut", "profile": {"type": "rect", "width": "cup_inside", "depth": 48, "radius": 3}, "height": 30, "at": [0, 0, 2]},
+        {"id": "grip", "op": "extrude", "mode": "cut", "profile": {"type": "circle", "diameter": 19}, "height": 60, "at": [0, 30, 34], "rotate": [90, 0, 0]}
+      ]
+    }
+  },
+  "instances": {"tray": {"part": "organizer"}, "compartment": {"part": "cup", "at": [48, 0, "floor"]}},
+  "joints": {"lift": {"parent": "tray", "child": "compartment", "kind": "slider", "origin": [48, 0, 3], "axis": [0, 0, 1], "limits": [0, 55]}}
+}

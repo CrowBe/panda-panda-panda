@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Panda Builds</title>
+  <link rel="stylesheet" href="editor.css">
+  <script type="module" src="editor.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg viewBox="0 0 40 40" width="36" aria-hidden="true" fill="currentColor">
+        <circle cx="9" cy="10" r="7"/><circle cx="31" cy="10" r="7"/>
+        <path d="M4 23C4 1 36 1 36 23Q36 36 20 36T4 23" fill="white" stroke="currentColor" stroke-width="3"/>
+        <ellipse cx="13" cy="21" rx="4.2" ry="6" transform="rotate(30 13 21)"/><ellipse cx="27" cy="21" rx="4.2" ry="6" transform="rotate(-30 27 21)"/>
+        <path d="M17 27Q20 24 23 27Q20 33 17 27"/><g fill="white"><circle cx="14" cy="20" r="1.3"/><circle cx="26" cy="20" r="1.3"/></g>
+      </svg><span>Panda Builds</span>
+    </div>
+    <button id="project" title="Open or create a local project"><span id="name">Project</span><i data-icon="down"></i></button>
+    <button id="history" title="Revision history"><i data-icon="history"></i><span id="revision"></span></button>
+    <span id="status" role="status">Opening…</span>
+    <div class="actions">
+      <button id="undo" title="Undo" aria-label="Undo" disabled><i data-icon="undo"></i></button>
+      <button id="redo" title="Redo" aria-label="Redo" disabled><i data-icon="redo"></i></button>
+      <button id="export" class="outline" aria-label="Export"><i data-icon="download"></i><span>Export</span></button>
+      <button id="save" class="primary" disabled><i data-icon="save"></i>Save</button>
+    </div>
+  </header>
+  <main>
+    <section id="stage" aria-label="Workspace">
+      <div id="panes">
+        <div id="before" class="pane" hidden>
+          <canvas></canvas><canvas aria-label="Comparison model"></canvas><canvas></canvas><b></b><button id="single" aria-label="Close comparison">×</button>
+        </div>
+        <div id="after" class="pane">
+          <canvas></canvas><canvas id="model" tabindex="0" aria-label="Model. Drag or use arrows to rotate. Use + or − to zoom."></canvas><canvas></canvas><b hidden></b>
+        </div>
+      </div>
+      <div class="float tools" role="group" aria-label="Tools">
+        <button data-tool="select" aria-pressed="true" title="Pick a face or drag to orbit"><i data-icon="select"></i>Select</button>
+        <button data-tool="circle" title="Circle a feature"><i data-icon="circle"></i>Circle</button>
+        <button data-tool="measure" title="Pick two points"><i data-icon="ruler"></i>Measure</button>
+        <button id="sketch"><i data-icon="sketch"></i>Sketch</button>
+        <button id="section" aria-pressed="false"><i data-icon="section"></i>Section</button>
+      </div>
+      <div class="float" id="slice" hidden>
+        <select id="axis" aria-label="Section axis"><option>X</option><option>Y</option><option>Z</option></select>
+        <input type="range" id="cut" aria-label="Section depth" value="50"><output id="cutLabel"></output>
+      </div>
+      <div id="empty" hidden><b>Blank design</b><p>Draw a sketch, import CAD or describe a part in Chat.</p></div>
+      <div id="notice" role="alert" hidden></div>
+      <div id="hint"></div>
+      <div class="float views">
+        <i data-icon="cube"></i>
+        <select id="view" aria-label="View"><option>Angled</option><option>Top</option><option>Front</option><option>Right</option><option hidden>Orbit</option></select>
+        <button id="out" aria-label="Zoom out"><i data-icon="minus"></i></button><output id="zoom">100%</output>
+        <button id="in" aria-label="Zoom in"><i data-icon="plus"></i></button>
+        <button id="fit" title="Fit model" aria-label="Fit model"><i data-icon="fit"></i></button>
+      </div>
+      <span id="fallback" hidden>Static view · WebGL unavailable</span>
+    </section>
+    <aside>
+      <nav>
+        <button data-panel="design" aria-pressed="true"><i data-icon="sliders"></i>Design</button>
+        <button data-panel="checks"><i data-icon="check"></i>Checks</button>
+        <button data-panel="assembly" disabled><i data-icon="cube"></i>Build</button>
+        <button data-panel="chat"><i data-icon="chat"></i>Chat</button>
+      </nav>
+      <div class="scroll">
+        <section id="design">
+          <div class="block">
+            <div class="row"><h2>Parts <span id="count"></span></h2><button id="import"><i data-icon="plus"></i>Import</button></div>
+            <div id="tree"></div>
+          </div>
+          <div class="block">
+            <div class="row"><h2>Dimensions</h2><span id="size"></span></div>
+            <div id="dims"></div>
+            <details id="limits"><summary>Constraints</summary><div></div></details>
+          </div>
+          <div class="block" id="changes" hidden>
+            <h2>Draft changes</h2><div></div>
+            <button id="compare" class="outline">Compare with saved</button>
+          </div>
+        </section>
+        <section id="checks" class="block" hidden><h2>Print checks</h2><div aria-live="polite"></div></section>
+        <section id="assembly" hidden>
+          <div class="block">
+            <div class="row"><h2>Assembly</h2><button id="updateKit" class="outline">Update</button></div>
+            <p id="kitStatus" role="status"></p>
+            <div id="poses" hidden>
+              <div class="row"><button id="whole">Assembled</button><button id="explode">Exploded</button></div>
+              <div id="steps"></div>
+            </div>
+          </div>
+          <div id="materials" hidden>
+            <div id="parts" class="block"></div>
+            <div id="stock" class="block"></div>
+            <div id="cutList" class="block"></div>
+          </div>
+        </section>
+        <section id="chat" class="block" hidden>
+          <h2>Ask a chat assistant</h2>
+          <p>Copy a reviewed request to Claude, ChatGPT or Gemini. Nothing is sent automatically.</p>
+          <strong id="target"></strong>
+          <textarea id="ask" aria-label="Edit request" placeholder="Make this opening 2 mm wider…"></textarea>
+          <div class="row"><button id="photo" class="outline">Crop photo</button><button id="review" class="primary">Review request</button></div>
+          <hr><label>Paste reply<textarea id="reply" placeholder="JSON proposal or a question"></textarea></label>
+          <button id="apply" class="outline">Preview reply</button>
+          <p id="answer" role="status"></p>
+        </section>
+      </div>
+      <button id="askSelection" hidden><i data-icon="chat"></i><span></span><i data-icon="arrow"></i></button>
+    </aside>
+  </main>
+  <dialog id="projects">
+    <h2>Open local project</h2><p>Try <a href="?project=organizer">Organizer</a> or <a href="?project=shelf">Shelf</a>. A new name starts a blank design. Save drafts before switching.</p>
+    <form><label>Project name<input name="project" required pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,127}" placeholder="organizer"></label>
+    <footer><button type="button" data-close>Cancel</button><button class="primary">Open</button></footer></form>
+  </dialog>
+  <dialog id="revisions"><h2>Revision history</h2><p>Restoring appends a revision. Save your draft first.</p><div id="list"></div><footer><button data-close>Close</button></footer></dialog>
+  <dialog id="downloads">
+    <h2>Export current model</h2><p>Assembly coordinates only. No constraints, print placement or toolpaths.</p>
+    <button data-format="3mf">3MF · Meshes with display colors</button>
+    <button data-format="step">STEP · Solids without history</button>
+    <button data-format="stl">STL · Single mesh in mm, no colors</button>
+    <footer><button data-close>Cancel</button></footer>
+  </dialog>
+  <dialog id="drawing">
+    <h2>Sketch a part</h2><p>Drag a closed outline, or tap corners. The last point joins the first.</p>
+    <canvas id="paper" width="600" height="360" aria-label="Sketch pad"></canvas>
+    <div class="row"><label>Plane<select id="plane"><option>XY</option><option>XZ</option><option>YZ</option></select></label>
+      <label>Grid (mm)<input type="number" id="spacing" value="5" min="0.01" step="any"></label>
+      <label>Height (mm)<input type="number" id="height" value="4" min="0.01" step="any"></label></div>
+    <footer><button data-close>Cancel</button><button id="clear">Clear</button><button id="askSketch">Ask chat</button><button id="extrude" class="primary">Extrude</button></footer>
+  </dialog>
+  <dialog id="references">
+    <h2>Import a reference</h2><p>STEP adds a base solid. SVG and DXF add an extruded outline. STL, OBJ and 3MF open as read-only mesh references.</p>
+    <input type="file" id="cad" aria-label="CAD file" accept=".step,.stp,.svg,.dxf,.obj,.stl,.3mf">
+    <label>mm per unit (except STEP and 3MF)<input id="scale" type="number" step="any" min="0"></label>
+    <label>Outline height (mm)<input id="thickness" type="number" value="4" step="any" min="0"></label>
+    <footer><button data-close>Cancel</button><button id="insert" class="primary">Preview import</button></footer>
+  </dialog>
+  <dialog id="cropper">
+    <h2>Crop a photo</h2><p>Drag a rectangle over the area to share. Only those pixels will be included.</p>
+    <input type="file" id="image" aria-label="Photo" accept="image/jpeg,image/png,image/webp">
+    <canvas id="photoCanvas" hidden></canvas>
+    <label>Real width of crop (mm)<input id="reference" type="number" step="any" min="0"></label>
+    <footer><button data-close>Cancel</button><button id="crop" class="primary">Review crop</button></footer>
+  </dialog>
+  <dialog id="sharing">
+    <h2>Review before sharing</h2><p>Only the text and optional crop below leave the workspace when you copy them.</p>
+    <img id="cropPreview" alt="Reviewed crop" hidden><textarea id="packet" aria-label="Chat request" readonly></textarea>
+    <footer><button data-close>Cancel</button><button id="copyImage" hidden>Copy crop</button><button id="copy" class="primary">Copy request</button></footer>
+  </dialog>
+  <dialog id="conflict"><h2>Draft kept</h2><p></p><pre></pre><footer><button data-close>Keep editing</button><button id="latest" hidden>Compare latest</button></footer></dialog>
+</body>
+</html>
