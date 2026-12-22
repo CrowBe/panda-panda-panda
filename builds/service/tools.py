@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -19,6 +20,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .auth import Actor, unauthorized
 from .projects import Projects, from_env as project_app
 from .worker import Jobs
+from . import hosts
+from bambu_projects import Conflict, compare
 from builds.bridge import mount_bridge, workshop_read
 from builds.editor import BLANK
 from cad_lib.features import Edit, GENERATOR
@@ -40,9 +43,23 @@ class Read(Project):
     revision: Revision | None = None
 
 
+class Preview(Project):
+    revision: Revision
+    offset: int = Field(default=0, ge=0)
+
+
+class Diff(Project):
+    base_revision: Revision
+    revision: Revision
+
+
 class Work(Project):
     base_revision: Revision
     request_id: str = Field(min_length=1, max_length=128, pattern=r'\S')
+
+
+class Restore(Work):
+    revision: Revision
 
 
 class Patch(Work):
@@ -50,10 +67,30 @@ class Patch(Work):
     sources: dict[StepName, str] = Field(default_factory=dict, max_length=64)
 
 
-class Import(Work):
+class Reference(Work):
     format: Literal['stl', '3mf', 'obj', 'svg', 'dxf', 'step']
-    data: str
     mm_per_unit: float | None = Field(default=None, gt=0, le=10000)
+
+
+class Import(Reference):
+    data: str
+
+
+class Digest(Empty):
+    algorithm: Literal['sha-256']
+    value: str = Field(pattern=r'^[A-Za-z0-9_-]{43}$')
+
+
+class File(Empty):
+    id: str = Field(min_length=1, max_length=128)
+    name: str | None = None
+    mimeType: str
+    size: int = Field(gt=0, le=hosts.MAX_UPLOAD)
+    digest: Digest
+
+
+class Attachment(Reference):
+    file: File
 
 
 class Export(Work):
@@ -68,9 +105,14 @@ TOOLS = {
     'list_projects': (Empty, 'List accessible project IDs. Use read_project to see a saved design.'),
     'new_project': (Empty, 'Create a private blank millimetre design. Requires share access. Retrying creates another project.'),
     'read_project': (Read, 'Read a revision and permissions. Omit revision to refresh the latest accessible save.'),
+    'read_preview': (Preview, 'Load a saved preview chunk for the viewer, starting at byte offset zero.'),
+    'diff_revisions': (Diff, 'Compare design and asset changes from base_revision to revision in one project.'),
+    'restore_revision': (Restore, 'Append an exact copy of revision if base_revision is still current. Reuse request_id only for identical retries.'),
     'preview_edits': (Patch, 'Validate edits without saving. Returns dimensions and bounds. Sources map new .step asset names to base64 bytes.'),
     'save_edits': (Patch, 'Save validated edits against the current base. Use preview_edits first for uncertain changes. Sources are new .step assets in base64.'),
     'import_reference': (Import, 'Inspect base64 model data without saving. Confirm mm_per_unit except for 3MF and STEP. Meshes have no feature history.'),
+    'inspect_attachment': (Attachment, 'Upload one model up to 4 MiB for inspection without saving. Confirm mm_per_unit except for 3MF and STEP.'),
+    'download_export': (Job, 'Offer a completed export_model job as a file on supported connections. Repeat for a fresh download.'),
     'inspect_model': (Work, 'Get located static printability findings using editor defaults, not live workshop or strength checks.'),
     'instructions': (Work, 'Get the assembly sequence, parts and supported cuts. Local hardware stock is unknown.'),
     'export_model': (Export, 'Generate base64 model bytes or a flat-pattern PDF for supported panels. Requires export access.'),
@@ -93,6 +135,15 @@ def execute(jobs, actor, name, params):
         return projects.read(actor, saved['project_id'])
     if name == 'read_project':
         return projects.read(actor, **data)
+    if name == 'diff_revisions':
+        project = data['project']
+        before = projects.read(actor, project, data['base_revision'])
+        after = projects.read(actor, project, data['revision'])
+        return dict(project_id=project, base_revision=data['base_revision'], revision_id=data['revision'],
+                    changes=compare(before, after))
+    if name == 'restore_revision':
+        data['expected_base'] = data.pop('base_revision')
+        return projects.restore(actor, **data)
     if name == 'workshop':
         return workshop_read(projects, actor, **data)
     if name == 'job_status':
@@ -104,14 +155,16 @@ def execute(jobs, actor, name, params):
     return jobs.submit(actor, name, data)
 
 
-def make_server(jobs, local_actor=None, *, origin=None):
+def make_server(jobs, local_actor=None, *, origin=None, transfers=None):
     catalog = []
     for name, (model, description) in TOOLS.items():
         if local_actor and name in ('workshop', 'request_preparation', 'new_project'):
             continue
-        if issubclass(model, Work):
+        if not transfers and name in ('inspect_attachment', 'download_export'):
+            continue
+        if issubclass(model, Work) and model != Restore:
             description += ' Returns a job for job_status. Reuse request_id only with identical inputs.'
-        catalog.append(types.Tool(name=name, description=description, inputSchema=model.model_json_schema()))
+        catalog.append(hosts.descriptor(name, model, description, bool(origin)))
 
     async def list_tools(ctx, params):
         return types.ListToolsResult(tools=catalog)
@@ -119,49 +172,64 @@ def make_server(jobs, local_actor=None, *, origin=None):
     async def call_tool(ctx, params):
         actor = local_actor or ctx.request.state.actor
         error = True
+        meta = {}
         try:
             if not any(t.name == params.name for t in catalog):
                 raise HTTPException(400, 'Unknown tool. Check tools/list.')
-            result = await run_in_threadpool(execute, jobs, actor, params.name, params.arguments or {})
-            if origin:
-                project = result.get('project_id') or result.get('project')
-                revision = result.get('revision_id') or result.get('base_revision')
-                if result.get('action') == 'save_edits' and result.get('state') == 'completed':
-                    revision = result['result']['revision_id']
-                if project and revision:
-                    result = dict(result, revision_url=f'{origin}/#project={project}&revision={revision}')
+            name, args = params.name, params.arguments or {}
+            if name == 'inspect_attachment':
+                args = Attachment.model_validate(args).model_dump(exclude_unset=True)
+                data = await transfers.upload(actor, ctx, args, params.request_state)
+                if isinstance(data, types.InputRequiredResult):
+                    return data
+                args.pop('file')
+                args['data'] = data
+                name = 'import_reference'
+            if name == 'download_export':
+                result, meta = await transfers.download(actor, ctx, **Job.model_validate(args).model_dump())
+            elif name == 'read_preview':
+                result, meta = await run_in_threadpool(hosts.preview, jobs.projects, actor,
+                                                       **Preview.model_validate(args).model_dump())
+            else:
+                result = await run_in_threadpool(execute, jobs, actor, name, args)
             error = False
         except HTTPException as exc:
             result = dict(error=exc.detail, status=exc.status_code)
+            if exc.status_code in (403, 404):
+                result['next'] = 'Check project access with the owner. Reconnect if your authorization changed.'
+        except Conflict as exc:
+            result = dict(error=str(exc), status=409, current_revision_id=exc.current_revision_id)
         except ValidationError as exc:
             fields = [e['loc'] for e in exc.errors(include_input=False)[:5]]
             result = dict(error='Check these fields against the tool schema.', fields=fields)
         except (ValueError, KeyError, TypeError):
             result = dict(error='Check revision, project, inputs and permissions.')
-        summary = result
-        if result.get('action') == 'export_model' and result.get('state') == 'completed':
-            file = result['result']
-            summary = dict(result, result=dict(format=file['format'], sha256=file['sha256'],
-                                               data='Base64 bytes in structuredContent.result.data'))
-        return types.CallToolResult(content=[types.TextContent(type='text', text=json.dumps(summary))],
-                                    structuredContent=result, isError=error)
+        return hosts.tool_result(result, error, meta, origin)
 
-    return Server('Panda Builds', on_list_tools=list_tools, on_call_tool=call_tool)
+    server = Server('Panda Builds', on_list_tools=list_tools, on_call_tool=call_tool,
+                    on_list_resources=hosts.list_resources, on_read_resource=hosts.read_resource)
+    if transfers:
+        server.extensions[hosts.FILES] = {'upload': {}}
+    return server
 
 
-def connect(app, **limits):
+def connect(app, *, claude_files_url=None, **limits):
     """Attach the SDK transport and outbound bridge to the existing authenticated app."""
     projects, oauth = app.state.projects, app.state.oauth
     projects._store.generators = frozenset([GENERATOR])
     jobs = app.state.jobs = Jobs(projects, GENERATOR, **limits)
-    origin = urlsplit(oauth.redirect_uri)
-    server = make_server(jobs, origin='https://' + origin.netloc)
-    security = TransportSecuritySettings(allowed_hosts=[origin.netloc], allowed_origins=['https://' + origin.netloc])
+    host = urlsplit(oauth.redirect_uri).netloc
+    origin = 'https://' + host
+    challenge = hosts.discovery(app, origin, oauth.issuer)
+    transfers = hosts.Transfers(app, origin, claude_files_url) if claude_files_url else None
+    server = make_server(jobs, origin=origin, transfers=transfers)
+    security = TransportSecuritySettings(allowed_hosts=[host], allowed_origins=[origin])
     transport = server.streamable_http_app(stateless_http=True, json_response=True, transport_security=security)
+    transport.state.panda_origin = origin
 
     @app.middleware('http')
     async def authenticate(request: Request, call_next):
-        if request.url.path == '/mcp' or request.url.path.startswith('/bridge/'):
+        if request.url.path == '/mcp' or request.url.path.startswith(('/bridge/', '/mcp-files/')):
             try:
                 scheme, _, token = request.headers.get('authorization', '').partition(' ')
                 if scheme.lower() != 'bearer':
@@ -170,6 +238,8 @@ def connect(app, **limits):
                 actor.require(oauth.issuer, 'read')
                 request.state.actor = actor
             except HTTPException as exc:
+                if exc.status_code == 401 and request.url.path == '/mcp':
+                    exc.headers = {'WWW-Authenticate': challenge}
                 return JSONResponse({'detail': exc.detail}, status_code=exc.status_code, headers=exc.headers)
         return await call_next(request)
 
@@ -180,7 +250,7 @@ def connect(app, **limits):
 
 
 def from_env():
-    return connect(project_app())
+    return connect(project_app(), claude_files_url=os.environ.get('PANDA_CLAUDE_FILES_URL'))
 
 
 async def stdio(root, project):
