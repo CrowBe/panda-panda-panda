@@ -17,6 +17,76 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import bambu_log  # noqa: E402
+import bambu_context  # noqa: E402
+import bambu_measurements  # noqa: E402
+import bambu_release  # noqa: E402
+from test_bambu_release import Device, approve, attempt, candidate, studio  # noqa: E402,F401
+
+
+def test_track_requires_matching_automated_job(attempt, capsys):
+    device = Device()
+    approve(attempt, device)
+    bambu_release.dispatch(attempt, device)
+    assert bambu_log.main(["track", attempt, "--job-id", "other"]) == 2
+    assert bambu_log.query_log(bambu_log.default_log_path())["count"] == 0
+    capsys.readouterr()
+    assert bambu_log.main(["track", attempt, "--job-id", "job-1"]) == 0
+    entry = json.loads(capsys.readouterr().out)["entry"]
+    assert entry["delivery"] == "confirmed_running" and entry["outcome_source"] == "operator_reported"
+
+
+def test_operator_tracking_is_idempotent_and_preserves_cancellation(attempt, capsys):
+    args = ["track", attempt, "--job-id", "job-7"]
+    assert bambu_log.main(args) == 2  # review is not a running print
+    job = bambu_release.handoff(attempt, {"magnet": 2})
+    assert bambu_log.main(args) == 2  # no final Studio plate
+    capsys.readouterr()
+    args += ["--final-plate", job["plates"][0]["sliced"]]
+    assert bambu_log.main(args) == 0
+    entry = json.loads(capsys.readouterr().out)["entry"]
+    assert entry["attempt_id"] == attempt and entry["job_id"] == "job-7"
+    assert entry["delivery"] == "operator_reported" and entry["outcome"] == "started"
+    assert bambu_log.main(["track", attempt, "--job-id", "job-8", *args[-2:]]) == 2
+    capsys.readouterr()
+    update = ["update-outcome", "--id", entry["id"], "--outcome"]
+    assert bambu_log.main(update + ["started", "--progress", "45", "--hms-code", "0700-8006"]) == 0
+    paused = json.loads(capsys.readouterr().out)
+    assert paused["entry"]["progress_pct"] == 45 and paused["recovery"][0]["runbook_steps"]
+    assert bambu_log.main(update + ["canceled"]) == 0
+    assert bambu_log.main(args) == 0
+    assert bambu_log.main(update + ["success"]) == 2
+    path = bambu_log.default_log_path()
+    with pytest.raises(bambu_log.LogError):
+        bambu_log.record_entry(path, name="duplicate", job_key=entry["job_key"], outcome="success")
+    assert bambu_log.query_log(path, outcome="canceled")["count"] == 1
+    assert bambu_log.compute_stats(path)["overall_success_rate_pct"] == 0
+
+
+def test_finished_attempt_fit_and_fix_reach_only_matching_brief(attempt, tmp_path, capsys):
+    job = bambu_release.handoff(attempt, {"magnet": 2})
+    archive = job["plates"][0]["sliced"]
+    assert bambu_log.main(["track", attempt, "--job-id", "job-9", "--final-plate", archive]) == 0
+    entry_id = json.loads(capsys.readouterr().out)["entry"]["id"]
+    ledger = tmp_path / "measurements.json"
+    bambu_measurements.record_measurement(ledger, "clearance", 0.2, "private", provisional=True)
+    fit = ["confirm-fit", "--id", entry_id, "--measurements", str(ledger), "--name", "clearance", "--chosen-mm", "0.3"]
+    assert bambu_log.main(fit) == 2
+    for _ in range(2):
+        assert bambu_log.main(["update-outcome", "--id", entry_id, "--outcome", "success", "--fix", "added brim"]) == 0
+    assert bambu_log.compute_stats(bambu_log.default_log_path())["total_weight_g"] == 3.03
+    assert bambu_log.main(fit + ["--material", "PETG"]) == 2
+    assert bambu_log.main(fit) == 0
+    for name, printer in (("desk", "a1_mini"), ("large", "p2s")):
+        assert bambu_context.main(["register", "--alias", name, "--printer", printer, "--nozzle", "0.4"]) == 0
+    assert bambu_context.main(["register", "--alias", "unknown-nozzle", "--printer", "a1_mini"]) == 0
+    capsys.readouterr()
+    for target, material in (("desk", "PLA"), ("desk", "PETG"), ("large", "PLA"), ("unknown-nozzle", "PLA")):
+        assert bambu_context.main(["brief", "--target", target, "--material", material, "--include", "history", "--json"]) == 0
+        brief = json.loads(capsys.readouterr().out)
+        if target == "desk" and material == "PLA":
+            assert brief["fits"][0]["confirmed_mm"] == 0.3 and brief["fixes"] == ["Added brim"]
+        else:
+            assert brief["fits"] == brief["fixes"] == []
 
 
 def _make_sliced_3mf(path: Path) -> str:
@@ -239,4 +309,3 @@ def test_greptile_pr22_nozzle_preservation_used_materials_and_hash_only_verdicts
     )
     with pytest.raises(bambu_log.LogError, match="lacks exported_3mf_sha256/input_sha256"):
         bambu_log.record_entry(log_file, from_3mf=arch, slice_verdict=path_only_verdict)
-

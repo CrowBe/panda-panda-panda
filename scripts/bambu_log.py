@@ -24,8 +24,10 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 import bambu_hms  # noqa: E402
+import bambu_measurements  # noqa: E402
 import bambu_preflight  # noqa: E402
 import bambu_printers  # noqa: E402
+import bambu_release  # noqa: E402
 
 
 VALID_OUTCOMES = ("started", "success", "failed", "canceled", "skipped_objects")
@@ -275,6 +277,21 @@ def _validate_and_load_verdict(verdict_path: Path, expected_3mf: Optional[Path] 
     return data
 
 
+def attempt_plate(attempt_id: str, final_plate: Optional[Path]) -> Tuple[dict, dict]:
+    """Resolve the selected project, never the first plate by default or a job name."""
+    job = bambu_release.load_attempt(attempt_id)
+    plate = job["plates"][job["plate_id"] - 1]
+    if job["state"] == "manual":
+        if not final_plate:
+            raise LogError("Review guide expired at handoff. Supply the operator's --final-plate.")
+        # A Studio re-slice provides no fresh geometry or slice-gate verdict.
+        checked = bambu_release.check_final_plate(attempt_id, final_plate)
+        return job, dict(checked, packed=plate["packed"])
+    if final_plate or job["state"] not in ("review", "approved", "running"):
+        raise LogError(f"No matching plate for attempt in state {job['state']}")
+    return job, plate
+
+
 def record_entry(
     log_path: Path,
     *,
@@ -293,10 +310,31 @@ def record_entry(
     job_key: Optional[str] = None,
     from_3mf: Optional[Path] = None,
     slice_verdict: Optional[Path] = None,
+    attempt_id: Optional[str] = None,
+    job_id: Optional[str] = None,
+    final_plate: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Create or idempotently update (when --job-key matches) a print log entry."""
     if outcome not in VALID_OUTCOMES:
         raise LogError(f"Invalid outcome {outcome!r}; expected one of {VALID_OUTCOMES}")
+
+    tracking = {}
+    if attempt_id is not None:
+        job, plate = attempt_plate(attempt_id, final_plate)
+        job_id = (job_id or "").strip()
+        if not job_id or job["state"] not in ("running", "manual") or job.get("job_id", job_id) != job_id:
+            raise LogError("Need a matching running job ID or operator-identified Studio job")
+        job_key = "panda-" + hashlib.sha256(json.dumps([job["device"], job_id]).encode()).hexdigest()
+        tracking = dict(attempt_id=attempt_id, candidate_id=job["candidate_id"], plate_id=job["plate_id"],
+                        job_id=job_id, delivery="operator_reported" if final_plate else "confirmed_running",
+                        outcome_source="operator_reported")
+        name = ", ".join(plate["instances"].values())
+        printer, nozzle_mm = job["printer"], str(job["nozzle_mm"])
+        material = ",".join(sorted({s["material"] for s in plate["slot_map"]}))
+        hardware = [op["name"] for op in plate["inserts"]]
+        from_3mf = Path(plate["sliced"])
+        cost_usd = plate["waste_and_cost"].get("estimated_filament_cost_usd")
+        waste_ratio_pct = plate["waste_and_cost"].get("waste_ratio_pct")
 
     for label, num in (
         ("weight_g", weight_g),
@@ -311,6 +349,8 @@ def record_entry(
     slice_summary = verdict_data.get("slice_summary") or {}
     verdict_plate = slice_summary.get("plate_index") if isinstance(slice_summary.get("plate_index"), int) else None
     meta_3mf: Dict[str, Any] = _extract_3mf_summary(from_3mf, plate_index=verdict_plate) if from_3mf else {}
+    if tracking and meta_3mf["archive_sha256"] != plate["sliced_sha256"]:
+        raise LogError("Final plate changed while tracking the job")
     waste_cost = verdict_data.get("waste_and_cost") or {}
 
     fallback_verdict_name = ""
@@ -348,11 +388,20 @@ def record_entry(
         existing: Optional[Dict[str, Any]] = None
         if job_key:
             for item in entries:
+                if tracking and item.get("attempt_id") == attempt_id and item.get("job_key") != job_key:
+                    raise LogError("Attempt already linked to another job")
                 if item.get("job_key") == job_key:
                     existing = item
                     break
 
         if existing is not None:
+            if tracking or existing.get("attempt_id"):
+                if (not tracking or existing.get("attempt_id") != attempt_id or
+                        existing.get("archive_sha256") != plate["sliced_sha256"]):
+                    raise LogError("Job already recorded; cannot replace its attempt or plate")
+                return {"verdict": "OK", "action": "unchanged", "log_path": str(log_path), "entry": existing}
+            if existing["outcome"] == "canceled" and outcome not in ("started", "canceled"):
+                raise LogError("Canceled job is closed; use a new job key for a retry")
             existing.update(
                 {
                     "name": resolved_name,
@@ -380,6 +429,7 @@ def record_entry(
             record = existing
         else:
             record = {
+                **tracking,
                 "id": f"prt_{uuid.uuid4().hex[:10]}",
                 "job_key": job_key,
                 "created_at": now_iso,
@@ -421,17 +471,23 @@ def update_outcome(
     hms_codes: Optional[Sequence[str]] = None,
     fix_applied: Optional[str] = None,
     notes: Optional[str] = None,
+    progress_pct: Optional[int] = None,
 ) -> Dict[str, Any]:
     if outcome not in VALID_OUTCOMES:
         raise LogError(f"Invalid outcome {outcome!r}; expected one of {VALID_OUTCOMES}")
+    if progress_pct is not None and not 0 <= progress_pct <= 100:
+        raise LogError("Expected progress from 0 to 100 percent")
 
     decoded_codes: List[str] = []
+    recovery = []
     for tok in hms_codes or []:
         t = str(tok).strip()
         if not t:
             continue
         try:
-            decoded_codes.append(bambu_hms.decode_code(t)["code"])
+            alert = bambu_hms.decode_code(t)
+            decoded_codes.append(alert["code"])
+            recovery.append(alert)
         except ValueError:
             decoded_codes.append(t)
 
@@ -447,6 +503,10 @@ def update_outcome(
                 break
         if target is None:
             raise LogError(f"Print log entry {entry_id!r} not found.")
+        if target["outcome"] not in ("started", outcome) and (target.get("attempt_id") or target["outcome"] == "canceled"):
+            raise LogError("Job already closed. Record a new job for a retry.")
+        if progress_pct is not None or outcome == "success":
+            target["progress_pct"] = 100 if outcome == "success" else progress_pct
         target["outcome"] = outcome
         target["updated_at"] = now_iso
         if failure_mode is not None:
@@ -463,7 +523,23 @@ def update_outcome(
             target["notes"] = notes.strip()
         store["updated_at"] = now_iso
         _atomic_write_json(log_path, store)
-    return {"verdict": "OK", "log_path": str(log_path), "entry": target}
+    return {"verdict": "OK", "log_path": str(log_path), "entry": target, "recovery": recovery}
+
+
+def confirm_fit(log_path: Path, entry_id: str, ledger: Path, name: str, chosen_mm: float,
+                material: Optional[str]) -> dict:
+    """Record an operator's fit test with the actual plate's printer, nozzle and material."""
+    store, _ = load_log(log_path)
+    entry = next((e for e in store["entries"] if e["id"] == entry_id), None)
+    if not entry or not entry.get("attempt_id") or entry["outcome"] != "success":
+        raise LogError("Identify a completed, successful attempt before confirming physical fit")
+    materials = entry["materials"]
+    selected = material.upper() if material else materials[0] if len(materials) == 1 else None
+    if selected not in materials or not math.isfinite(chosen_mm):
+        raise LogError("Choose a measured value and one --material from this plate")
+    return bambu_measurements.confirm_measurement(
+        ledger, name, chosen_mm, entry["printer"], selected, float(entry["nozzle_mm"]),
+        default_log_path().parent / "data" / "tolerance_history.json")
 
 
 def query_log(
@@ -596,10 +672,23 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_rec.add_argument("--from-3mf", default=None, help="Auto-extract metadata from a .3mf or .gcode.3mf archive.")
     p_rec.add_argument("--slice-verdict", default=None, help="Verified PROCEED slice-gate-verdict.json to import metrics from.")
 
+    track = sub.add_parser("track", help="Link the selected attempt to an observed job. Never sends or polls.")
+    track.add_argument("attempt_id")
+    track.add_argument("--job-id", required=True)
+    track.add_argument("--final-plate", type=Path, help="Required for manual Studio handoff.")
+
+    fit = sub.add_parser("confirm-fit", help="Record a physical fit test from a successful tracked print.")
+    fit.add_argument("--id", required=True, help="Print entry ID.")
+    fit.add_argument("--measurements", required=True, type=Path)
+    fit.add_argument("--name", required=True)
+    fit.add_argument("--chosen-mm", required=True, type=float)
+    fit.add_argument("--material", help="Required if multiple materials were used.")
+
     p_upd = sub.add_parser("update-outcome", help="Update a recorded print's outcome, failure mode, HMS codes, and verified fix.")
     p_upd.add_argument("--file", default=None, help="Custom print_log.json path.")
     p_upd.add_argument("--id", required=True, help="Print entry ID or job_key.")
     p_upd.add_argument("--outcome", required=True, choices=VALID_OUTCOMES)
+    p_upd.add_argument("--progress", type=int, help="Operator-observed percent complete; not proof of success.")
     p_upd.add_argument("--failure-mode", default=None, help="Failure category (e.g. adhesion_lift, ams_tangle, stringing).")
     p_upd.add_argument("--hms-code", action="append", default=[], help="Associated HMS or print_error code (repeatable).")
     p_upd.add_argument("--fix", default=None, help="Verified fix that resolved the issue.")
@@ -617,7 +706,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_st.add_argument("--file", default=None, help="Custom print_log.json path.")
 
     args = parser.parse_args(argv)
-    log_path = Path(args.file).expanduser() if args.file else default_log_path()
+    log_path = Path(args.file).expanduser() if getattr(args, "file", None) else default_log_path()
     try:
         if args.command == "record":
             res = record_entry(
@@ -638,11 +727,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                 from_3mf=Path(args.from_3mf) if args.from_3mf else None,
                 slice_verdict=Path(args.slice_verdict) if args.slice_verdict else None,
             )
+        elif args.command == "track":
+            res = record_entry(log_path, attempt_id=args.attempt_id, job_id=args.job_id, final_plate=args.final_plate)
+        elif args.command == "confirm-fit":
+            res = confirm_fit(log_path, args.id, args.measurements, args.name, args.chosen_mm, args.material)
         elif args.command == "update-outcome":
             res = update_outcome(
                 log_path,
                 entry_id=args.id,
                 outcome=args.outcome,
+                progress_pct=args.progress,
                 failure_mode=args.failure_mode,
                 hms_codes=args.hms_code,
                 fix_applied=args.fix,
@@ -663,7 +757,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 1
         print(json.dumps(res, indent=2))
         return 0
-    except (LogError, ValueError) as exc:
+    except (ValueError, OSError, KeyError, TypeError, ET.ParseError, zipfile.BadZipFile) as exc:
         print(json.dumps({"verdict": "ERROR", "error": str(exc)}, indent=2))
         return 2
 
