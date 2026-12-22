@@ -197,6 +197,24 @@ test('without WebGL: static model, keyboard, fresh findings and revision control
   await expect(page.getByRole('dialog')).toContainText('Current');
 });
 
+test('sketch planes orient both profile axes and extrusion in world space', async ({page}) => {
+  for (const [plane, expected] of Object.entries({XY:[40,20,4], XZ:[40,4,20], YZ:[4,40,20]})) {
+    await page.goto('/?project=plane-' + plane.toLowerCase());
+    await expect(page.locator('#empty')).toBeVisible();
+    await button(page, 'Sketch').click();
+    await page.selectOption('#plane', plane);
+    const paper = page.locator('#paper');
+    const box = (await paper.boundingBox())!;
+    for (const [x,y] of [[6,4],[14,4],[14,8],[6,8]]) {
+      await paper.click({position:{x:box.width*x/20, y:box.height*y/12}});
+    }
+    const preview = page.waitForResponse(r => r.url().endsWith('/api/preview'));
+    await button(page, 'Extrude').click();
+    const scene = await (await preview).json();
+    expected.forEach((size,i) => expect(scene.instances[0].dimensions_mm[i], plane).toBeCloseTo(size));
+  }
+});
+
 test.describe('touch workspace', () => {
   test.use({ viewport:{ width:390, height:844 }, hasTouch:true, isMobile:true });
   test('tap two points, sketch in a blank design and download', async ({page}) => {

@@ -34,6 +34,17 @@ def test_two_knobs_keep_their_frames_across_plates():
     assert shortage['missing_instances'] == ['upper']
 
 
+def test_slider_explodes_along_rotated_parent_axis():
+    block = dict(kernel='manifold3d', color='#665544', features=[
+        dict(id='box', op='extrude', profile=dict(type='rect', width=20, depth=10), height=8)])
+    scene = build(dict(schema_version=1, unit='mm', parts=dict(block=block), instances={
+        'rail': dict(part='block', at=[12, 20, 0], rotate=[0, 90, 0]),
+        'slide': dict(part='block', at=[32, 20, 0])}, joints={
+        'travel': dict(kind='slider', parent='rail', child='slide', axis=[0, 0, 1], limits=[0, 30])}))
+    x, y, z = instructions(scene)['frames']['slide']['offset_mm']
+    assert x > 0 and (y, z) == pytest.approx((0, 0))
+
+
 def test_shelf_stock_and_hardware(api, tmp_path):
     project = api('/api/project?project=shelf')
     payload = dict(project='shelf', base_revision=project['revision_id'], edits=[])

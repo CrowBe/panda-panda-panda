@@ -515,7 +515,7 @@ function drawPart(chat) {
     sketch={plane,coordinates,grid_mm:spacing,height_mm:height};
     select(); panel('chat');
   } else {
-    const rotate={XY:[0,0,0],XZ:[90,0,0],YZ:[90,0,90]}[plane];
+    const rotate={XY:[0,0,0],XZ:[90,0,0],YZ:[0,90,90]}[plane];
     preview(partEdits(newName('sketch'),{op:'extrude',id:'outline',profile:{type:'polygon',points:coordinates},rotate},height));
   }
 }
