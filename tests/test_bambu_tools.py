@@ -1420,6 +1420,13 @@ def test_retro_tv_dock_example_stops_at_preparation(tmp_path, monkeypatch):
     preview = bambu_prepare.preview(revised["candidate_id"], settings)
     assert preview["verdict"] == "REVIEW" and preview["assembly"]["verdict"] == "OK"
     assert preview["plates"][0]["pause_layers"][0]["z_mm"] == 5
+    # The token pocket must still be open above the requested pause.
+    import xml.etree.ElementTree as ET
+    with zipfile.ZipFile(tmp_path / "revised.3mf") as archive:
+        dock = ET.fromstring(archive.read("3D/dock.model")).find(".//{*}object")
+    pocket = [float(v.get("z")) for v in dock.iterfind(".//{*}vertex")
+              if abs(float(v.get("x")) - 32) < 5 and abs(float(v.get("y"))) < 5]
+    assert min(pocket) + 2 < 5 < max(pocket)
     assert preview["studio"] == preview["physical_fit"] == "pending"
 
 
