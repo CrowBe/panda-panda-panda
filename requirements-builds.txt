@@ -5,3 +5,4 @@ nanocct==8.0.2.2
 manifold3d==4.0.0
 trimesh==5.2.6
 pydantic==2.14.4
+reportlab==5.1.3

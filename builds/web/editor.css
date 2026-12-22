@@ -69,10 +69,13 @@ main {min-height:0; flex:1; display:grid; grid-template-columns:minmax(0,1fr) cl
 .views button {padding:6px 8px}
 #out,#fit {border-left:1px solid var(--line); border-radius:0 7px 7px 0}
 #zoom {width:42px; text-align:center; font-variant-numeric:tabular-nums}
-aside {border-left:1px solid var(--line); display:flex; flex-direction:column; min-width:0; min-height:0}
+aside {border-left:1px solid var(--line); display:flex; flex-direction:column; min-width:0; min-height:0; container-type:inline-size}
 nav {border-bottom:1px solid var(--line); padding:0 12px; gap:4px}
 nav button {flex:1; border-radius:0; padding:17px 6px; border-bottom:2px solid transparent; color:var(--muted)}
 nav button[aria-pressed=true] {border-color:var(--accent); color:var(--accent)}
+@container (max-width:365px) {
+  nav button i {display:none}
+}
 .scroll {overflow:auto; flex:1}
 .block {padding:20px 22px; border-bottom:1px solid var(--line); overflow-wrap:anywhere}
 .row {justify-content:space-between}
@@ -101,6 +104,18 @@ nav button[aria-pressed=true] {border-color:var(--accent); color:var(--accent)}
 details {margin-top:18px}
 details div,#changes div {white-space:pre-line; font-size:13px; margin:12px 0}
 #askSelection {margin:14px; color:var(--accent); background:var(--tint); min-height:40px}
+#assembly {font-size:13px}
+#assembly a,#projects a {color:var(--accent)}
+#assembly p {margin:8px 0 12px}
+#poses .row {background:#eff2f1; padding:4px; gap:4px; border-radius:10px}
+#poses .row button {flex:1}
+#poses .row button[aria-pressed=true] {background:white; color:var(--accent); box-shadow:var(--shadow)}
+#steps button {width:100%; justify-content:start; text-align:left; white-space:normal; border:1px solid var(--line); margin-top:16px}
+#steps button[aria-pressed=true] {color:var(--accent); background:var(--tint); border-color:var(--accent)}
+#steps p {margin-bottom:3px}
+#parts label {display:flex; gap:8px; align-items:center; min-height:40px; cursor:pointer}
+#parts input {margin:0; width:18px; height:18px; flex:none}
+#stock div {font-variant-numeric:tabular-nums}
 #checks button,#downloads [data-format] {display:flex; width:100%; white-space:normal; margin:10px 0; text-align:left; justify-content:start; border:1px solid var(--line); padding:12px}
 #chat strong {font-size:13px; color:var(--accent)}
 dialog {border:none; padding:24px; border-radius:16px; width:min(94vw,490px); color:inherit; box-shadow:0 16px 68px #16222335}
@@ -151,4 +166,8 @@ dialog [role=alert] {font-size:13px; color:#933d22}
   #askSelection {order:-1; margin-bottom:0}
   dialog {padding:18px}
   footer {gap:3px}
+}
+@media(max-width:760px) and (min-height:680px) {
+  aside:has(#assembly:not([hidden])) {height:calc(100svh - clamp(364px,49svh,580px))}
+  aside:has(#assembly:not([hidden])) .scroll {overflow:auto}
 }

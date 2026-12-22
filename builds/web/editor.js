@@ -1,4 +1,5 @@
 import {Renderer, bounds, camera} from './renderer.js';
+import {assemblyPanel} from './assembly.js';
 
 const $ = id => document.getElementById(id);
 const all = selector => document.querySelectorAll(selector);
@@ -43,6 +44,19 @@ const model = renderer('after'), before = renderer('before');
 const view = camera();
 const project = new URLSearchParams(location.search).get('project') || 'organizer';
 let head, scene, draftId, comparison, busy, checks, selection={}, pin, sketch;
+let pose;
+const assembly = assemblyPanel({$,add,button,title,run,download,
+  fetchKit:use_inventory => request('instructions',{...payload(),use_inventory}),
+  showPose:next => {
+    if (!pose && !next) return;
+    pose = next;
+    if (next) {
+      mode('select');
+      if (comparison) return compare(null);
+    }
+    meshes();
+  },
+});
 let past=[], future=[], tool='select', measure=[], region=[];
 const expanded = new Set();
 function payload(batches=past) {
@@ -119,6 +133,9 @@ function changed() {
   $('answer').textContent='';
   $('empty').hidden = !!scene.instances.length;
   $('export').disabled = !scene.instances.length || head.read_only;
+  document.querySelector('[data-panel=assembly]').disabled = $('export').disabled;
+  pose = null;
+  assembly.changed(scene);
   $('checks').querySelector('div').replaceChildren();
   panel('design');
   inspector();
@@ -168,15 +185,17 @@ all('dialog').forEach(d=>d.addEventListener('close',()=>d.querySelector('[role=a
 $('export').onclick=()=>$('downloads').showModal();
 all('[data-format]').forEach(node => node.onclick=()=>{
   $('downloads').close();
+  download(node.dataset.format);
+});
+function download(format,suffix='.'+format) {
   run('Exporting…',async () => {
-    const format = node.dataset.format;
     const link=document.createElement('a');
     link.href=URL.createObjectURL(await post('export?format='+format));
-    link.download=`${project}.${format}`;
+    link.download=project+suffix;
     link.click();
     setTimeout(()=>URL.revokeObjectURL(link.href),5000);
   });
-});
+}
 
 function panel(id) {
   all('[data-panel]').forEach(button=>{
@@ -185,6 +204,8 @@ function panel(id) {
     $(button.dataset.panel).hidden=!active;
   });
   $('askSelection').hidden = id!=='design' || !selection.instance;
+  if (id==='assembly') assembly.open();
+  else if (pose) {pose=null; meshes();}
   if (id==='checks' && !checks) run('Checking…',async () => {
     const box = $('checks').querySelector('div');
     box.replaceChildren();
@@ -318,7 +339,7 @@ function compare(other,label='Saved') {
   meshes();
 }
 function meshes() {
-  model.set(scene.instances,selection);
+  model.set(pose?.instances || scene.instances,pose || selection);
   if (comparison) before.set(comparison.instances,selection);
   draw();
 }
@@ -332,8 +353,8 @@ function stroke(ctx, points, closed=false) {
 }
 function draw() {
   if (!scene) return;
-  const box=bounds([...scene.instances,...(comparison?.instances||[])]);
-  model.draw(view,box,pin);
+  const box=bounds([...(pose?.instances || scene.instances),...(comparison?.instances||[])]);
+  model.draw(view,box,pose ? null : pin);
   if (comparison) before.draw(view,box);
   const ctx=model.overlay.getContext('2d');
   stroke(ctx,region,true);
@@ -345,7 +366,7 @@ function draw() {
   if (tool==='circle') hint='Draw a loop around one feature';
   if (tool==='measure') hint=measure.length===2 ?
     `Distance: ${mm(Math.hypot(...measure[0].map((v,i)=>v-measure[1][i])))} mm` : 'Pick two points on the model';
-  $('hint').textContent=scene.instances.length ? hint : '';
+  $('hint').textContent=pose?.hint || (scene.instances.length ? hint : '');
 }
 $('fallback').hidden=!!model.gl;
 $('compare').onclick=()=>compare(comparison?null:head);
@@ -380,7 +401,10 @@ function mode(next) {
   model.canvas.style.cursor=tool==='select'?'grab':'crosshair';
   draw();
 }
-all('[data-tool]').forEach(b=>b.onclick=()=>mode(b.dataset.tool));
+all('[data-tool]').forEach(b=>b.onclick=()=>{
+  if (pose) panel('design');
+  mode(b.dataset.tool);
+});
 function orbit(dx,dy) {
   view.yaw+=dx*.01;
   view.pitch=Math.min(Math.PI/2,Math.max(-Math.PI/2,view.pitch+dy*.01));
@@ -407,6 +431,7 @@ model.canvas.onpointercancel=()=>{drag=null; region=[]; draw();};
 model.canvas.onpointerup=e=>{
   if (!e.isPrimary || !drag) return;
   const {start}=drag; drag=null;
+  if (pose) return;
   let p=position(e);
   if (tool==='select' && Math.hypot(p[0]-start[0],p[1]-start[1])>4) return;
   if (tool==='circle') p=[0,1].map(i=>{
