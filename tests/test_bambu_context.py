@@ -104,6 +104,14 @@ def test_brief_counts_only_unloaded_backups_on_shelf(workshop, tmp_path, capsys)
     assert (loaded["location"], loaded["qty"]) == ("loaded", 1)
     assert (shelf["location"], shelf["qty"], shelf["grams"], shelf["observed"]) == ("shelf", 2, None, None)
 
+    other = workshop("register", "--alias", "other", "--printer", "a1_mini")["printer"]
+    assert bambu_spools.main(["pin-slot", "--slot", "A1", "--id", "10301", "--printer-id", other["printer_id"]]) == 0
+    capsys.readouterr()
+    loaded, backups = workshop("brief", "--json", "--target", "desk", "--status-file", str(status),
+                               "--include", "filament")["filament"]
+    assert (loaded["location"], loaded["qty"]) == ("loaded", 1)
+    assert (backups["location"], backups["qty"], backups["grams"]) == ("unknown", 2, None)
+
 
 def test_saved_read_distinguishes_reported_and_verified_filament(workshop, tmp_path):
     workshop("register", "--alias", "desk", "--printer", "a1_mini")

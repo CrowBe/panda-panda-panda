@@ -121,6 +121,13 @@ def _filament(printer_id: Optional[str], status: Dict[str, Any]) -> Dict[str, An
     )
     unknown = bambu_spools.unknown_location_ids(data, spools)
     unknown_ids = set(unknown)
+    # Only a matching observation on this printer accounts for a remembered bay.
+    observed = {(sp["id"], label) for sp in spools for label in sp["loaded_in_slots"]}
+    other_bays = {entry.get("spool_id") for entry in (data.get("bay_state") or {}).values()}
+    for machine, slots in data.get("printer_bays", {}).items():
+        for label, entry in slots.items():
+            if machine != printer_id or (entry.get("spool_id"), label) not in observed:
+                other_bays.add(entry.get("spool_id"))
     for spool, raw in zip(spools, data["spools"]):
         if spool["status"] == "ordered" or spool["level"] == "empty":
             spool["location"] = spool["level"]
@@ -139,6 +146,8 @@ def _filament(printer_id: Optional[str], status: Dict[str, Any]) -> Dict[str, An
         spool.setdefault("remain_source", None)
         spool["remain_observed_at"] = None
         if spool["loaded_in_slots"]:
+            uncertain = spool["id"] in other_bays or raw.get("last_seen_slots") or raw.get("last_seen_slot")
+            spool["backup_location"] = "unknown" if uncertain else "shelf"
             # Do not pass a saved inventory estimate off as a current bay reading.
             if None in spool["loaded_slot_remains"]:
                 spool["remain_grams"] = spool["total_remain_grams"] = spool["remain_pct"] = None
@@ -275,7 +284,7 @@ def _palette(stock: dict, today: str) -> List[dict]:
             if remaining <= 0:
                 continue
             # The bay's weight and timestamp say nothing about unopened backups.
-            item = dict(item, location="shelf", qty=remaining, remain_grams=None,
+            item = dict(item, location=item["backup_location"], qty=remaining, remain_grams=None,
                         remain_source=None, remain_observed_at=None)
         loaded = "loaded_in_slots" not in item
         observed = _date(item.get("observed_at" if loaded else "remain_observed_at"))
