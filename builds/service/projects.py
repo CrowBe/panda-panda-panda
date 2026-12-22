@@ -10,6 +10,7 @@ from pathlib import Path
 import sqlite3
 import sys
 from threading import local
+import time
 from uuid import uuid4
 import zipfile
 
@@ -75,6 +76,10 @@ class _HostedStore(ProjectStore):
 
 def missing():
     return HTTPException(404, 'Project resource not found')
+
+
+def native(design):
+    return design.get('unit') == 'mm' and {'parts', 'instances'} <= design.keys()
 
 
 def _request_key(actor, request_id):
@@ -145,7 +150,9 @@ class Projects:
                 raise HTTPException(400, 'The owner cannot change their own grant')
             if grant.revision_id:
                 self._store.read(project, grant.revision_id)
-            db.execute('INSERT OR REPLACE INTO members VALUES (?, ?, 0, ?, ?, ?, ?)',
+            # An explicit delete also invalidates outstanding work bound to the old grant.
+            db.execute('DELETE FROM members WHERE project=? AND subject=?', (project, grant.subject))
+            db.execute('INSERT INTO members VALUES (?, ?, 0, ?, ?, ?, ?)',
                        (project, grant.subject, grant.revision_id, grant.edit, grant.export, grant.fork))
 
     def grants(self, actor, project):
@@ -177,6 +184,7 @@ class Projects:
                 permissions.add('share')
             permissions &= actor.scopes
             return dict(record, permissions=sorted(permissions), pinned=bool(pin),
+                        typed_edits=bool(record['generator'] or native(record['design'])),
                         read_only=record['read_only'] or 'edit' not in permissions)
 
     def history(self, actor, project):
@@ -188,13 +196,15 @@ class Projects:
             revision = member['revision_id'] or revision
             return self._store.asset(project, revision, name)
 
-    def save(self, actor, project, design, *, expected_base, request_id, assets=None, generator=None):
+    def save(self, actor, project, design, *, expected_base, request_id, assets=None):
         with self._access(actor, project, 'edit', expected_base, write=True):
+            base = self._store.read(project, expected_base)
+            if base['generator'] or native(base['design']) or native(design):
+                raise ValueError('Native revisions require validated edits')
             if assets is None:
-                base = self._store.read(project, expected_base)
                 assets = {name: self._store.asset(project, expected_base, name) for name in base['assets']}
             return self._store.save(project, design, expected_base=expected_base, assets=assets,
-                                    request_id=_request_key(actor, request_id), generator=generator)
+                                    request_id=_request_key(actor, request_id))
 
     def restore(self, actor, project, revision, *, expected_base, request_id):
         with self._access(actor, project, 'edit', revision, write=True):
@@ -240,7 +250,12 @@ class Projects:
                 WHERE id=? AND project=? AND subject=?''', (job, project, actor.subject)).fetchone()
             if not row or member['revision_id'] not in (None, row['revision_id']):
                 raise missing()
-            return json.loads(row['result'])
+            result = json.loads(row['result'])
+            if isinstance(result, dict) and result.get('required_scope'):
+                with self._access(actor, project, result['required_scope'], row['revision_id']):
+                    if result.get('state') == 'awaiting_operator' and result['expires_at'] <= time.time():
+                        result['state'] = 'cancelled'
+            return result
 
 
 def create_app(root, oauth: OAuth):

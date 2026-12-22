@@ -75,9 +75,9 @@ Additional scopes never override project permissions. Let `P` stand for
 | Request | Additional scope and effect |
 | --- | --- |
 | `GET /me`, `/projects`, `P`, `P/history`, `R`, `R/assets/{name}` | Only visible projects, revisions and named assets. |
-| `GET P/jobs/{id}` | Only the requesting subject's result for a still-visible revision. |
+| `GET P/jobs/{id}` | Only the requesting subject's result for a still-visible revision, with the original action permission. |
 | `POST /projects` | `panda:share`. Send raw `application/json` or `application/zip` with `X-Reviewed-SHA256` (lowercase hex). Returns a private project. |
-| `POST P/save` | `panda:edit`. JSON with `expected_base`, `request_id`, `design`, optionally `assets` (complete name → base64 map; omitted keeps base assets). |
+| `POST P/save` | `panda:edit`. Plain designs only. JSON with `expected_base`, `request_id`, `design`, optionally `assets` (complete name → base64 map; omitted keeps base assets). Native designs require [validated edits](tools.md). |
 | `POST R/restore` | `panda:edit`. `expected_base` and `request_id`. Appends an archival revision. |
 | `GET P/export`, `GET R/export` | `panda:export`. Full accessible history or a detached single revision, respectively. Pinned users get only that revision in either case. |
 | `POST R/fork` | `panda:fork`. New project with only this revision and its assets. |
@@ -97,7 +97,9 @@ or `job` with the same actor first. `save` takes raw bytes by asset name.
 `record_job(actor, project, revision, result)` stores an already completed JSON
 result, not a queue. Pass only safe result data. Recheck permission at action
 time. Do not expose grant management, arbitrary paths, local approvals or device
-actions to assistants. No worker or external connector runs in this service.
+actions to assistants. To enable [MCP tools, bounded workers and workshop sharing](tools.md),
+run the tools factory **instead of** this factory, with the same authority settings.
+Records marked `typed_edits` cannot be replaced through the raw JSON form.
 
 ## Retention and restore
 
