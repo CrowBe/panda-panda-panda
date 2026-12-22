@@ -62,7 +62,31 @@ def test_operator_tracking_is_idempotent_and_preserves_cancellation(attempt, cap
     assert bambu_log.compute_stats(path)["overall_success_rate_pct"] == 0
 
 
-def test_finished_attempt_fit_and_fix_reach_only_matching_brief(attempt, tmp_path, capsys):
+def test_reconfirming_legacy_spool_label_replaces_only_matching_fit(tmp_path, monkeypatch):
+    monkeypatch.setenv("PPP_HOME", str(tmp_path))
+    history = tmp_path / "data" / "tolerance_history.json"
+    history.parent.mkdir()
+    old = dict(printer="a1_mini", material="petg hf", nozzle_mm=0.4, start_mm=0.2,
+               measurement_name="clearance", confirmed_mm=0.25)
+    history.write_text(json.dumps({"entries": {
+        "a1_mini|petg hf|0.40|0.200": old,
+        "a1_mini|petg hf|0.60|0.200": dict(old, nozzle_mm=0.6),
+    }}))
+    assert bambu_measurements.suggest_clearance(0.2, "a1_mini", "petg-hf", 0.4, history)["suggested_mm"] == 0.25
+    ledger = tmp_path / "measurements.json"
+    bambu_measurements.record_measurement(ledger, "clearance", 0.2, "coupon", provisional=True)
+    bambu_measurements.confirm_measurement(ledger, "clearance", 0.3, "a1_mini", "PETG HF", 0.4, history)
+    bambu_context.main(["register", "--alias", "desk", "--printer", "a1_mini", "--nozzle", "0.4"])
+    fits = bambu_context.snapshot(target="desk", material="petg-hf")["fits"]["entries"]
+    assert [fit["confirmed_mm"] for fit in fits] == [0.3]
+    assert len(json.loads(history.read_text())["entries"]) == 2
+    assert bambu_measurements.suggest_clearance(0.2, "a1_mini", "petg-hf", 0.6, history)["suggested_mm"] == 0.25
+
+
+@pytest.mark.parametrize("candidate,label,other", [
+    ("pla", "PLA", "PETG"), ("petg-hf", "PETG HF", "PETG"), ("pla-matte", "PLA Matte", "PLA"),
+], indirect=["candidate"])
+def test_finished_attempt_fit_and_fix_reach_only_matching_brief(attempt, label, other, tmp_path, capsys):
     job = bambu_release.handoff(attempt, {"magnet": 2})
     archive = job["plates"][0]["sliced"]
     assert bambu_log.main(["track", attempt, "--job-id", "job-9", "--final-plate", archive]) == 0
@@ -74,16 +98,20 @@ def test_finished_attempt_fit_and_fix_reach_only_matching_brief(attempt, tmp_pat
     for _ in range(2):
         assert bambu_log.main(["update-outcome", "--id", entry_id, "--outcome", "success", "--fix", "added brim"]) == 0
     assert bambu_log.compute_stats(bambu_log.default_log_path())["total_weight_g"] == 3.03
-    assert bambu_log.main(fit + ["--material", "PETG"]) == 2
-    assert bambu_log.main(fit) == 0
+    assert bambu_log.main(fit + ["--material", other]) == 2
+    assert bambu_log.main(fit if label == "PLA" else fit + ["--material", label]) == 0
+    history = tmp_path / "data" / "tolerance_history.json"
+    suggestion = bambu_measurements.suggest_clearance(0.2, "a1_mini", label, history_path=history)
+    assert suggestion["suggested_mm"] == 0.3
     for name, printer in (("desk", "a1_mini"), ("large", "p2s")):
         assert bambu_context.main(["register", "--alias", name, "--printer", printer, "--nozzle", "0.4"]) == 0
     assert bambu_context.main(["register", "--alias", "unknown-nozzle", "--printer", "a1_mini"]) == 0
     capsys.readouterr()
-    for target, material in (("desk", "PLA"), ("desk", "PETG"), ("large", "PLA"), ("unknown-nozzle", "PLA")):
+    for target, material in (("desk", label), ("desk", label.replace(" ", "-")), ("desk", other),
+                             ("large", label), ("unknown-nozzle", label)):
         assert bambu_context.main(["brief", "--target", target, "--material", material, "--include", "history", "--json"]) == 0
         brief = json.loads(capsys.readouterr().out)
-        if target == "desk" and material == "PLA":
+        if target == "desk" and material != other:
             assert brief["fits"][0]["confirmed_mm"] == 0.3 and brief["fixes"] == ["Added brim"]
         else:
             assert brief["fits"] == brief["fixes"] == []

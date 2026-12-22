@@ -291,8 +291,32 @@ def list_measurements(ledger_path: Path) -> Dict[str, Any]:
     }
 
 
+def material_key(material: str) -> str:
+    """Match spool labels to preset keys without dropping the material variant."""
+    return "-".join(material.lower().split())
+
+
 def _history_key(printer: str, material: str, nozzle_mm: float, start_mm: float) -> str:
-    return f"{printer.strip().lower()}|{material.strip().lower()}|{round(float(nozzle_mm), 2):.2f}|{round(float(start_mm), 3):.3f}"
+    return f"{printer.strip().lower()}|{material_key(material)}|{round(float(nozzle_mm), 2):.2f}|{round(float(start_mm), 3):.3f}"
+
+
+def _canonical_history_key(key: str) -> str:
+    parts = key.split("|")
+    if len(parts) != 4:
+        return key
+    parts[1] = material_key(parts[1])
+    return "|".join(parts)
+
+
+def fit_history(path: Path) -> Dict[str, Any]:
+    """Read legacy labels and preset keys as one calibration, newest result first."""
+    history = _load_json_dict(path, {"entries": {}})
+    fits = {}
+    for raw_key, entry in history["entries"].items():
+        key = _canonical_history_key(raw_key)
+        if key not in fits or entry.get("confirmed_at", "") >= fits[key].get("confirmed_at", ""):
+            fits[key] = entry
+    return fits
 
 
 def confirm_measurement(
@@ -306,10 +330,11 @@ def confirm_measurement(
 ) -> Dict[str, Any]:
     """Confirm a provisional fit measurement after a printed fit test and store empirical calibration."""
     existing = get_measurement(ledger_path, name)
+    material = material_key(material)
     started_at = float(existing["value_mm"])
     chosen = round(float(chosen_mm), 4)
     prior_how = str(existing.get("how", "")).rstrip(", ")
-    suffix = f"confirmed by printed fit test on {printer} in {material.lower()} ({nozzle_mm:g}mm nozzle)"
+    suffix = f"confirmed by printed fit test on {printer} in {material} ({nozzle_mm:g}mm nozzle)"
     new_how = f"{prior_how}; {suffix}" if prior_how else suffix
 
     updated = record_measurement(
@@ -327,9 +352,12 @@ def confirm_measurement(
     hist = _load_json_dict(hpath, {"schema_version": "1.0", "entries": {}})
     entries = hist.setdefault("entries", {})
     key = _history_key(printer, material, nozzle_mm, started_at)
+    for old_key in list(entries):
+        if old_key != key and _canonical_history_key(old_key) == key:
+            del entries[old_key]
     entries[key] = {
         "printer": printer.strip(),
-        "material": material.strip().lower(),
+        "material": material,
         "nozzle_mm": round(float(nozzle_mm), 3),
         "start_mm": round(started_at, 4),
         "confirmed_mm": chosen,
@@ -350,9 +378,7 @@ def suggest_clearance(
 ) -> Dict[str, Any]:
     """Look up whether an earlier fit test on this printer/material/nozzle empirically calibrated start_mm."""
     hpath = history_path or DEFAULT_HISTORY_PATH
-    hist = _load_json_dict(hpath, {"schema_version": "1.0", "entries": {}})
-    key = _history_key(printer, material, nozzle_mm, start_mm)
-    entry = (hist.get("entries") or {}).get(key)
+    entry = fit_history(hpath).get(_history_key(printer, material, nozzle_mm, start_mm))
     if entry is None:
         return {
             "found": False,

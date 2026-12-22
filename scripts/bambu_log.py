@@ -533,8 +533,8 @@ def confirm_fit(log_path: Path, entry_id: str, ledger: Path, name: str, chosen_m
     entry = next((e for e in store["entries"] if e["id"] == entry_id), None)
     if not entry or not entry.get("attempt_id") or entry["outcome"] != "success":
         raise LogError("Identify a completed, successful attempt before confirming physical fit")
-    materials = entry["materials"]
-    selected = material.upper() if material else materials[0] if len(materials) == 1 else None
+    materials = [bambu_measurements.material_key(m) for m in entry["materials"]]
+    selected = bambu_measurements.material_key(material) if material else materials[0] if len(materials) == 1 else None
     if selected not in materials or not math.isfinite(chosen_mm):
         raise LogError("Choose a measured value and one --material from this plate")
     return bambu_measurements.confirm_measurement(
@@ -557,8 +557,9 @@ def query_log(
         pkey = bambu_printers.get_printer(printer).key
         entries = [e for e in entries if (e.get("printer") or "").lower() == pkey]
     if material:
-        mat_q = material.strip().upper()
-        entries = [e for e in entries if any(mat_q in str(m).upper() for m in (e.get("materials") or []))]
+        mat_q = bambu_measurements.material_key(material)
+        entries = [e for e in entries if any(mat_q in bambu_measurements.material_key(str(m))
+                                             for m in (e.get("materials") or []))]
     if outcome:
         out_q = outcome.strip().lower()
         entries = [e for e in entries if (e.get("outcome") or "").lower() == out_q]
