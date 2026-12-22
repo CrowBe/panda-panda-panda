@@ -78,10 +78,16 @@ def test_expired_grant_cannot_refresh_or_collect(service):
         pid = blank['project_id']
         bridge = Client(owner, pid)
         session = bridge.open('operator', ['hardware'], 1, prepare=True)
+        reading = dict(observed_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                       live=False, fields={'hardware': []})
+        bridge.refresh(session, reading)
+        assert rpc(owner, 'workshop', {'project': pid})['fields'] == reading['fields']
         args = dict(project=pid, base_revision=blank['revision_id'], request_id='expire')
         job = rpc(owner, 'request_preparation', args)
         time.sleep(1.1)
-        rpc(owner, 'workshop', {'project': pid}, error=True)
+        assert rpc(owner, 'workshop', {'project': pid}, error=True)['status'] == 403
+        with pytest.raises(HTTPStatusError, match='404'):
+            bridge.refresh(session, reading)
         with pytest.raises(HTTPStatusError, match='404'):
             bridge.collect(session, job['job_id'])
         info = rpc(owner, 'job_status', dict(project=pid, job_id=job['job_id']))
