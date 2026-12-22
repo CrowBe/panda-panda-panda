@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import io
 import json
 import sys
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -101,3 +104,54 @@ def export_multicolor_manifest(
     manifest_path = out_dir / "plate_manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest_path
+
+
+def export_model(scene, fmt: str) -> bytes:
+    """Export assembled geometry, never constraints, print placement or toolpaths.
+
+    STL flattens names and colors into one unitless triangle soup (mm). Core
+    3MF stores one mesh and display color per instance, not filament slots.
+    STEP requires all-solid geometry and carries no editable feature history.
+    """
+    if not scene.bodies:
+        raise ValueError('nothing to export')
+    fmt = fmt.lower().removeprefix('.')
+    if fmt == 'stl':
+        return trimesh.util.concatenate([b.mesh for b in scene.bodies.values()]).export(file_type='stl')
+    output = io.BytesIO()
+    if fmt == 'step':
+        import build123d as cad
+
+        solids = [b.solid for b in scene.bodies.values()]
+        if any(s is None for s in solids):
+            raise ValueError('STEP requires solids; cannot export mesh-only parts')
+        cad.export_step(cad.Compound(children=solids), output)
+        return output.getvalue()
+    if fmt != '3mf':
+        raise ValueError('expected step, stl or 3mf')
+
+    model = ET.Element('model', xmlns='http://schemas.microsoft.com/3dmanufacturing/core/2015/02', unit='millimeter')
+    resources = ET.SubElement(model, 'resources')
+    materials = ET.SubElement(resources, 'basematerials', id='1')
+    build = ET.SubElement(model, 'build')
+    for index, (name, body) in enumerate(scene.bodies.items()):
+        oid = str(index + 2)
+        ET.SubElement(materials, 'base', name=body.color, displaycolor=body.color)
+        obj = ET.SubElement(resources, 'object', id=oid, name=name, type='model', pid='1', pindex=str(index))
+        mesh = ET.SubElement(obj, 'mesh')
+        vertices = ET.SubElement(mesh, 'vertices')
+        for x, y, z in body.mesh.vertices:
+            ET.SubElement(vertices, 'vertex', x=str(x), y=str(y), z=str(z))
+        triangles = ET.SubElement(mesh, 'triangles')
+        for a, b, c in body.mesh.faces:
+            ET.SubElement(triangles, 'triangle', v1=str(a), v2=str(b), v3=str(c))
+        ET.SubElement(build, 'item', objectid=oid)
+    with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED) as package:
+        package.writestr('[Content_Types].xml', '''<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+            <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+            <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>''')
+        package.writestr('_rels/.rels', '''<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rel0" Target="/3D/model.model" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>
+            </Relationships>''')
+        package.writestr('3D/model.model', ET.tostring(model, encoding='utf-8', xml_declaration=True))
+    return output.getvalue()
