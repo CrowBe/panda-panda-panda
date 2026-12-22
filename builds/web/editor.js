@@ -143,7 +143,7 @@ function changed() {
   panel('design');
   inspector();
   compare(past.length && head.instances.length ? head : null);
-  document.dispatchEvent(new CustomEvent('panda:change',{detail:snapshot()}));
+  document.dispatchEvent(new Event('panda:change'));
 }
 async function transition(next, redo) {
   const proposal = next.length ? await request('preview',payload(next)) : head;
@@ -476,8 +476,6 @@ document.addEventListener('keydown',e=>{
 });
 new ResizeObserver(()=>{region=[]; draw();}).observe(model.canvas);
 
-// A sketch is a profile in a principal plane. Store a named height so it
-// remains adjustable after saving and reopening the new part.
 const paper=$('paper');
 let points=[];
 function grid() {
@@ -564,8 +562,6 @@ $('insert').onclick=()=>run('Reading…',async ()=>{
   message(ref.limitations.join(' · ')+(ref.kind==='mesh'?' · Shown in neutral gray.':''));
 });
 
-// The disclosure boundary lives in the browser. Neither chat text nor photo
-// bytes are submitted to the server. Only the returned typed edits cross it.
 function review(photo) {
   const {instance,point}=selection;
   const selected=feature();

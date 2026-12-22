@@ -3,7 +3,6 @@
 import base64
 from contextlib import contextmanager
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -12,7 +11,6 @@ import sys
 from threading import local
 import time
 from uuid import uuid4
-import zipfile
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -24,7 +22,7 @@ from .auth import Actor, OAuth, unauthorized
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from bambu_projects import Conflict, MAX_BUNDLE, MAX_MANIFEST, ProjectStore, _json, _revision
+from bambu_projects import Conflict, MAX_BUNDLE, MAX_MANIFEST, ProjectStore
 
 
 class Grant(BaseModel):
@@ -105,6 +103,9 @@ class Projects:
                 PRIMARY KEY(project, subject))''')
             db.execute('''CREATE TABLE IF NOT EXISTS project_jobs (
                 id TEXT PRIMARY KEY, project TEXT, revision_id TEXT, subject TEXT, result TEXT)''')
+            db.execute("CREATE INDEX IF NOT EXISTS job_state ON project_jobs(json_extract(result,'$.state'))")
+            db.execute('''CREATE INDEX IF NOT EXISTS job_request ON project_jobs(
+                project, subject, json_extract(result,'$.request_id'))''')
 
     @contextmanager
     def _access(self, actor, project, action='read', revision=None, *, write=False):
@@ -217,23 +218,7 @@ class Projects:
 
     def export(self, actor, project, revision=None):
         with self._access(actor, project, 'export', revision) as (_, member):
-            revision = member['revision_id'] or revision
-            if revision is None:
-                return self._store.export_bundle(project)
-            # Detach ancestry exactly as ProjectStore.fork does, without persisting a copy.
-            source = self._store.read(project, revision)
-            item = _revision(source['design'], source['assets'], source['kind'], source['generator'])
-            manifest = _json(dict(schema_version=1, revisions=[item]))
-            if len(manifest) > MAX_MANIFEST:
-                raise ValueError('Manifest too large')
-            output = io.BytesIO()
-            with zipfile.ZipFile(output, 'w') as archive:
-                archive.writestr('manifest.json', manifest)
-                for digest, name in {v: k for k, v in item['assets'].items()}.items():
-                    archive.writestr('assets/' + digest, self._store.asset(project, revision, name))
-            if output.tell() > MAX_BUNDLE:
-                raise ValueError('Bundle too large')
-            return output.getvalue()
+            return self._store.export_bundle(project, member['revision_id'] or revision)
 
     def record_job(self, actor, project, revision, result):
         """Trusted worker output, never a client-supplied job ID or device command."""
