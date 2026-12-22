@@ -11,6 +11,11 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = [
+    REPO_ROOT / "scripts" / "bambu_context.py",
+    REPO_ROOT / "scripts" / "bambu_import.py",
+    REPO_ROOT / "scripts" / "bambu_prepare.py",
+    REPO_ROOT / "scripts" / "bambu_projects.py",
+    REPO_ROOT / "scripts" / "bambu_release.py",
     REPO_ROOT / "scripts" / "bambu_preflight.py",
     REPO_ROOT / "scripts" / "bambu_3mf_pack.py",
     REPO_ROOT / "scripts" / "bambu_cad_preview.py",
@@ -98,7 +103,7 @@ def test_zero_hardcoded_private_lan_ips_or_serials() -> None:
         re.compile(r"\b22E[0-9A-Z]{10,}\b"),
     ]
     for path in REPO_ROOT.rglob("*"):
-        if not path.is_file() or ".git" in path.parts or "__pycache__" in path.parts or any(p.startswith(".venv") for p in path.parts):
+        if not path.is_file() or {".git", "__pycache__", "node_modules"}.intersection(path.parts) or any(p.startswith(".venv") for p in path.parts):
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
         for pat in forbidden:

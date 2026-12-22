@@ -1100,15 +1100,24 @@ def load_inventory(path: Path) -> Tuple[Dict[str, Any], bool]:
         if "suspect_low" in entry and entry["suspect_low"] is not None:
             if not isinstance(entry["suspect_low"], bool):
                 raise SpoolError(f"Invalid suspect_low for spool {sid!r}; expected boolean.")
-    if "bay_state" in data and data["bay_state"] is not None:
-        if not isinstance(data["bay_state"], dict):
-            raise SpoolError(f"Spool inventory {path} 'bay_state' field must be a JSON object.")
+
+    def normalize_bays(bays: Any) -> Dict[str, Dict[str, Any]]:
+        if not isinstance(bays, dict):
+            raise SpoolError(f"Spool inventory {path} bay state must be a JSON object.")
         norm_bays: Dict[str, Dict[str, Any]] = {}
-        for raw_label, entry in data["bay_state"].items():
+        for raw_label, entry in bays.items():
             if not isinstance(raw_label, str) or not isinstance(entry, dict):
                 raise SpoolError(f"Invalid bay_state entry {raw_label!r} in {path}.")
             norm_bays[_normalize_slot_label(raw_label)] = entry
-        data["bay_state"] = norm_bays
+        return norm_bays
+
+    if data.get("bay_state") is not None:
+        data["bay_state"] = normalize_bays(data["bay_state"])
+    if "printer_bays" in data:
+        if not isinstance(data["printer_bays"], dict):
+            raise SpoolError(f"Spool inventory {path} 'printer_bays' must be a JSON object.")
+        for printer_id, bays in data["printer_bays"].items():
+            data["printer_bays"][printer_id] = normalize_bays(bays)
     if "logged_jobs" in data and data["logged_jobs"] is not None:
         if not isinstance(data["logged_jobs"], list) or not all(isinstance(v, str) for v in data["logged_jobs"]):
             raise SpoolError(f"Spool inventory {path} 'logged_jobs' field must be a list of strings.")
@@ -1120,6 +1129,25 @@ def load_inventory(path: Path) -> Tuple[Dict[str, Any], bool]:
             if not isinstance(jk, str) or not isinstance(slist, list) or not all(isinstance(x, int) and not isinstance(x, bool) and x >= 1 for x in slist):
                 raise SpoolError(f"Invalid logged_job_slots entry for {jk!r} in {path}.")
     return data, True
+
+
+def _bay_state(data: Dict[str, Any], printer_id: Optional[str], *, create: bool = False) -> Dict[str, Any]:
+    """Legacy commands without an ID use only the original, unbound bay map."""
+    if printer_id is None:
+        return data.setdefault("bay_state", {}) if create else data.get("bay_state") or {}
+    if not printer_id.strip():
+        raise SpoolError("--printer-id must be a non-empty local printer ID.")
+    if create:
+        return data.setdefault("printer_bays", {}).setdefault(printer_id, {})
+    return data.get("printer_bays", {}).get(printer_id, {})
+
+
+def unknown_location_ids(data: Dict[str, Any], spools: List[Dict[str, Any]]) -> List[str]:
+    """A remembered bay isn't proof of a current load, or of shelf availability."""
+    maps = [data.get("bay_state") or {}, *data.get("printer_bays", {}).values()]
+    remembered = {entry.get("spool_id") for bays in maps for entry in bays.values()}
+    return [sp["id"] for sp in spools if sp["status"] == "on_hand" and not sp["loaded_in_slots"]
+            and (sp["id"] in remembered or sp.get("last_seen_slots") or sp.get("last_seen_slot"))]
 
 
 def _clean_rfid_id(raw: Any) -> Optional[str]:
@@ -1629,6 +1657,7 @@ def _resolve_ams_state(
     ams_status: Optional[Dict[str, Any]],
     low_grams: float = DEFAULT_LOW_GRAMS,
     critical_grams: float = DEFAULT_CRITICAL_GRAMS,
+    allow_manual_match: bool = True,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str], List[Dict[str, Any]]]:
     """Resolve live AMS bays with RFID -> pinned override -> bay-memory recovery -> manual matching.
 
@@ -1803,7 +1832,10 @@ def _resolve_ams_state(
             and _materials_compatible(bay["material"], mem_sp["material"])
             and _rgb_dist(bay["hex"], mem_sp["hex"]) <= 18.0
         )
-        matched = mem_sp if mem_matches_bay else _match_slot_to_spool(bay, enriched_spools)
+        # A manual color match alone cannot locate a spool on a particular machine.
+        matched = mem_sp if mem_matches_bay else None
+        if matched is None and allow_manual_match:
+            matched = _match_slot_to_spool(bay, enriched_spools)
         slot_view = copy.deepcopy(bay)
         if matched is not None:
             _attach_spool(by_id[matched["id"]], label, bay["remain_grams"], from_rfid=False)
@@ -1839,7 +1871,7 @@ def _resolve_ams_state(
                 "reported_material": bay["material"],
                 "catalog_guess": cat["id"] if cat else None,
                 "message": (
-                    f"Bay {label} reports unverified manual color {bay['hex']} ({bay['material']}) not in inventory. "
+                    f"Bay {label} reports unverified manual color {bay['hex']} ({bay['material']}). "
                     f"Run 'pin-slot --slot {label} --id <spool_id>' if the touchscreen color is wrong, "
                     f"or 'sync-ams --trust-manual' / 'add' if this is genuinely a new spool."
                 ),
@@ -1902,12 +1934,15 @@ def cmd_inventory(args: argparse.Namespace) -> Dict[str, Any]:
     low_g, crit_g = _validate_thresholds(args.low_grams, args.critical_grams)
     inv_path = Path(args.file) if args.file else default_inventory_path()
     data, exists = load_inventory(inv_path)
+    printer_id = getattr(args, "printer_id", None)
+    bays = _bay_state(data, printer_id)
     today = datetime.date.fromisoformat(_validate_iso_date(args.today)) if args.today else datetime.date.today()
     enriched = [_enrich_spool(sp, today=today, low_grams=low_g, critical_grams=crit_g) for sp in data["spools"]]
     ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host, printer=getattr(args, "printer", None))
     loaded_views, unassigned_slots, _, bay_diagnostics = _resolve_ams_state(
         enriched,
-        bay_state=data.get("bay_state"),
+        bay_state=bays,
+        allow_manual_match=printer_id is None,
         ams_status=ams_status,
         low_grams=low_g,
         critical_grams=crit_g,
@@ -1920,7 +1955,8 @@ def cmd_inventory(args: argparse.Namespace) -> Dict[str, Any]:
 
     on_hand = [sp for sp in enriched if sp["status"] == "on_hand"]
     loaded_spools = [sp for sp in on_hand if sp["loaded_in_slots"]]
-    shelf_spools = [sp for sp in on_hand if not sp["loaded_in_slots"]]
+    unknown_locations = unknown_location_ids(data, on_hand) if printer_id else []
+    shelf_spools = [sp for sp in on_hand if not sp["loaded_in_slots"] and sp["id"] not in unknown_locations]
     ordered = [sp for sp in enriched if sp["status"] == "ordered"]
     empty = [sp for sp in enriched if sp["status"] == "empty"]
     due_ids = [sp["id"] for sp in ordered if sp["delivery_due"]]
@@ -1952,7 +1988,8 @@ def cmd_inventory(args: argparse.Namespace) -> Dict[str, Any]:
         "low_spool_ids": low_ids,
         "suspect_low_spool_ids": suspect_low_ids,
         "delivery_due_ids": due_ids,
-        "bay_state": data.get("bay_state") or {},
+        "bay_state": bays,
+        "unknown_location_ids": unknown_locations,
         "bay_diagnostics": bay_diagnostics,
         "loaded_slots": loaded_views,
         "unassigned_slots": unassigned_slots,
@@ -2118,8 +2155,7 @@ def cmd_remove(args: argparse.Namespace) -> Dict[str, Any]:
             raise SpoolError(f"Spool {args.id!r} not found in {inv_path}.")
         removed_id = target["id"]
         data["spools"] = [sp for sp in spools if sp["id"] != removed_id]
-        bay_state = data.get("bay_state")
-        if isinstance(bay_state, dict):
+        for bay_state in [data.get("bay_state") or {}, *data.get("printer_bays", {}).values()]:
             stale_bays = [lbl for lbl, ent in bay_state.items() if ent.get("spool_id") == removed_id]
             for lbl in stale_bays:
                 del bay_state[lbl]
@@ -2144,7 +2180,7 @@ def cmd_pin_slot(args: argparse.Namespace) -> Dict[str, Any]:
         data, exists = load_inventory(inv_path)
         if not exists:
             raise SpoolError(f"Spool inventory not found at {inv_path}.")
-        bay_state = data.setdefault("bay_state", {})
+        bay_state = _bay_state(data, getattr(args, "printer_id", None), create=True)
 
         if args.clear:
             prev = bay_state.get(label)
@@ -2225,22 +2261,24 @@ def cmd_sync_ams(args: argparse.Namespace) -> Dict[str, Any]:
     with _inventory_lock(inv_path):
         data, _ = load_inventory(inv_path)
         spools = data["spools"]
-        bay_state = data.setdefault("bay_state", {})
+        printer_id = getattr(args, "printer_id", None)
+        bay_state = _bay_state(data, printer_id, create=True)
         by_id = {sp["id"]: sp for sp in spools}
 
-        # Clear previous live slot tags before applying the current snapshot
-        for sp in spools:
-            sp.pop("last_seen_slots", None)
-            sp.pop("last_seen_slot", None)
+        # Scoped sync records locations in printer_bays, never in the legacy tags.
+        if not printer_id:
+            for sp in spools:
+                sp.pop("last_seen_slots", None)
+                sp.pop("last_seen_slot", None)
 
         seated_labels = set()
 
         def _tag_last_seen(sp_rec: Dict[str, Any], label: str) -> None:
-            slots_seen = list(sp_rec.get("last_seen_slots") or [])
-            if label not in slots_seen:
-                slots_seen.append(label)
-            sp_rec["last_seen_slots"] = slots_seen
-            sp_rec["last_seen_date"] = today_iso
+            if not printer_id:
+                slots_seen = sp_rec.setdefault("last_seen_slots", [])
+                if label not in slots_seen:
+                    slots_seen.append(label)
+                sp_rec["last_seen_date"] = today_iso
             if sp_rec["id"] not in updated_ids and sp_rec["id"] not in added_ids:
                 updated_ids.append(sp_rec["id"])
 
@@ -2356,7 +2394,9 @@ def cmd_sync_ams(args: argparse.Namespace) -> Dict[str, Any]:
                 and _materials_compatible(slot["material"], mem_sp.get("material", "PLA"))
                 and _rgb_dist(slot["hex"], mem_sp["hex"]) <= 18.0
             )
-            matched = mem_sp if mem_matches else _match_slot_to_spool(slot, spools)
+            matched = mem_sp if mem_matches else None
+            if matched is None and (not printer_id or trust_manual):
+                matched = _match_slot_to_spool(slot, spools)
             if matched is not None:
                 if matched.get("status") != "on_hand":
                     matched["status"] = "on_hand"
@@ -2439,13 +2479,14 @@ def cmd_sync_ams(args: argparse.Namespace) -> Dict[str, Any]:
                 if not bay_state[label].get("pinned"):
                     del bay_state[label]
 
-        if not bay_state:
+        if not bay_state and not printer_id:
             data.pop("bay_state", None)
         save_inventory(inv_path, data)
         enriched = [_enrich_spool(sp) for sp in data["spools"]]
         loaded_views, remaining_unassigned, _, bay_diagnostics = _resolve_ams_state(
             enriched,
-            bay_state=data.get("bay_state"),
+            bay_state=bay_state,
+            allow_manual_match=printer_id is None,
             ams_status=ams_status,
         )
 
@@ -2479,12 +2520,14 @@ def cmd_low(args: argparse.Namespace) -> Dict[str, Any]:
     low_g, crit_g = _validate_thresholds(args.low_grams, args.critical_grams)
     inv_path = Path(args.file) if args.file else default_inventory_path()
     data, exists = load_inventory(inv_path)
+    printer_id = getattr(args, "printer_id", None)
     today = datetime.date.fromisoformat(_validate_iso_date(args.today)) if args.today else datetime.date.today()
     enriched = [_enrich_spool(sp, today=today, low_grams=low_g, critical_grams=crit_g) for sp in data["spools"]]
     ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host, printer=getattr(args, "printer", None))
     loaded_views, unassigned_slots, _, bay_diagnostics = _resolve_ams_state(
         enriched,
-        bay_state=data.get("bay_state"),
+        bay_state=_bay_state(data, printer_id),
+        allow_manual_match=printer_id is None,
         ams_status=ams_status,
         low_grams=low_g,
         critical_grams=crit_g,
@@ -3057,7 +3100,8 @@ def cmd_log_usage(args: argparse.Namespace) -> Dict[str, Any]:
             }
         working = copy.deepcopy(data) if args.dry_run else data
         spools = working["spools"]
-        bay_state = working.get("bay_state") or {}
+        printer_id = getattr(args, "printer_id", None)
+        bay_state = _bay_state(working, printer_id)
         logged_job_slots = dict(working.get("logged_job_slots") or {})
         prev_done_slots = set(logged_job_slots.get(job_key) or []) if job_key else set()
         already_logged_slots: List[int] = []
@@ -3069,6 +3113,7 @@ def cmd_log_usage(args: argparse.Namespace) -> Dict[str, Any]:
             resolved_views, _, _, _ = _resolve_ams_state(
                 tmp_enriched,
                 bay_state=bay_state,
+                allow_manual_match=printer_id is None,
                 ams_status=ams_status,
                 low_grams=low_g,
                 critical_grams=crit_g,
@@ -3685,7 +3730,8 @@ def cmd_reconcile_history(args: argparse.Namespace) -> Dict[str, Any]:
             raise SpoolError(f"Spool inventory not found at {inv_path}. Run 'add' or 'sync-ams' first.")
         working = copy.deepcopy(data) if args.dry_run else data
         spools = working["spools"]
-        bay_state = working.setdefault("bay_state", {})
+        printer_id = getattr(args, "printer_id", None)
+        bay_state = _bay_state(working, printer_id, create=True)
         by_id = {sp["id"]: sp for sp in spools}
 
         # Track dropouts and replacements per physical spool key (RFID UUID or bay-scoped fallback)
@@ -4041,7 +4087,7 @@ def cmd_reconcile_history(args: argparse.Namespace) -> Dict[str, Any]:
                 })
 
         if not args.dry_run:
-            if not bay_state:
+            if not bay_state and not printer_id:
                 working.pop("bay_state", None)
             save_inventory(inv_path, working)
 
@@ -4242,12 +4288,14 @@ def cmd_palette(args: argparse.Namespace) -> Dict[str, Any]:
     low_g, crit_g = _validate_thresholds(args.low_grams, args.critical_grams)
     inv_path = Path(args.file) if args.file else default_inventory_path()
     data, exists = load_inventory(inv_path)
+    printer_id = getattr(args, "printer_id", None)
     today = datetime.date.fromisoformat(_validate_iso_date(args.today)) if args.today else datetime.date.today()
     enriched = [_enrich_spool(sp, today=today, low_grams=low_g, critical_grams=crit_g) for sp in data["spools"]]
     ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host, printer=getattr(args, "printer", None))
     loaded_views, unassigned_slots, reported_bays, bay_diagnostics = _resolve_ams_state(
         enriched,
-        bay_state=data.get("bay_state"),
+        bay_state=_bay_state(data, printer_id),
+        allow_manual_match=printer_id is None,
         ams_status=ams_status,
         low_grams=low_g,
         critical_grams=crit_g,
@@ -4256,7 +4304,8 @@ def cmd_palette(args: argparse.Namespace) -> Dict[str, Any]:
     effective_slots = _resolve_ams_slot_limit(args.slots, ams_reported_bays, ams_status)
 
     on_hand = [sp for sp in enriched if sp["status"] == "on_hand"]
-    shelf_spools = [sp for sp in on_hand if not sp["loaded_in_slots"]]
+    unknown_locations = unknown_location_ids(data, on_hand) if printer_id else []
+    shelf_spools = [sp for sp in on_hand if not sp["loaded_in_slots"] and sp["id"] not in unknown_locations]
     ordered_spools = [sp for sp in enriched if sp["status"] == "ordered"]
 
     # Combined unique owned colors (loaded first, then shelf); skip unverified unknown manual bays
@@ -4300,6 +4349,7 @@ def cmd_palette(args: argparse.Namespace) -> Dict[str, Any]:
         "inventory_path": str(inv_path),
         "exists": exists,
         "ams_slot_limit": effective_slots,
+        "unknown_location_ids": unknown_locations,
         "loaded_slots": loaded_views,
         "unassigned_slots": unassigned_slots,
         "bay_diagnostics": bay_diagnostics,
@@ -4422,14 +4472,17 @@ def cmd_plan_swaps(args: argparse.Namespace) -> Dict[str, Any]:
         raise SpoolError("--slots must be >= 1.")
     inv_path = Path(args.file) if args.file else default_inventory_path()
     data, _ = load_inventory(inv_path)
+    printer_id = getattr(args, "printer_id", None)
     enriched = [_enrich_spool(sp) for sp in data["spools"]]
     ams_status = _load_ams_status(args.ams_status, live=bool(args.live), host=args.host, printer=getattr(args, "printer", None))
     loaded_views, unassigned_slots, reported_bays, bay_diagnostics = _resolve_ams_state(
         enriched,
-        bay_state=data.get("bay_state"),
+        bay_state=_bay_state(data, printer_id),
+        allow_manual_match=printer_id is None,
         ams_status=ams_status,
     )
-    on_hand = [sp for sp in enriched if sp["status"] == "on_hand"]
+    unknown_locations = unknown_location_ids(data, enriched) if printer_id else []
+    on_hand = [sp for sp in enriched if sp["status"] == "on_hand" and sp["id"] not in unknown_locations]
     # Also include unmatched RFID-verified live AMS slots so plan-swaps works even before the first sync-ams
     for lv in loaded_views:
         if lv.get("spool_id") is None and lv.get("rfid_verified"):
@@ -4654,6 +4707,7 @@ def cmd_plan_swaps(args: argparse.Namespace) -> Dict[str, Any]:
     return {
         "verdict": "OK",
         "ams_slot_limit": slot_limit,
+        "unknown_location_ids": unknown_locations,
         "fits_ams_slots": fits_ams_slots,
         "can_print_with_owned_spools": can_print,
         "ready_without_swaps": can_print and len(swaps) == 0,
@@ -4805,6 +4859,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--host", default=None, help="Optional printer LAN IP when using --live.")
     p_plan.add_argument("--printer", default=None, help="Optional printer profile key when using --live.")
     p_plan.add_argument("--slots", type=int, default=None, help="AMS slot capacity override (default: auto-detected from live AMS, or 4 offline).")
+
+    for command in (p_inv, p_low, p_rr, p_alerts, p_use, p_pin, p_rec, p_sync, p_pal, p_plan):
+        command.add_argument("--printer-id", help="Scope bay memory to the local ID from bambu_context.py register.")
 
     return p
 

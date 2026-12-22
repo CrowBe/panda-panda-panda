@@ -1,6 +1,18 @@
 # Panda Panda Panda Workflow Playbook
 
-Execute the section matching the requested canonical verb. Resolve `SCRIPTS_ROOT` and `PPP_RUN_DIR` via `references/host-adapter.md` first.
+Execute the section matching the requested verb. Resolve `SCRIPTS_ROOT` and, for generated artifacts, `PPP_RUN_DIR` via `references/host-adapter.md` first.
+
+## `brief` — Start a concept or build
+
+Use the dated brief the maker supplied for this request, or ask for the registered alias and which facts to include before running a preview. If the alias is not registered, offer `bambu_context.py register --alias NAME --printer MODEL` with an optional `--nozzle` only on request. Keep registration output and `inspect` local; they contain private identifiers.
+
+```bash
+python3 "$SCRIPTS_ROOT/bambu_context.py" brief --target "$ALIAS" --project assembly --include filament hardware
+```
+
+- Adjust `--project` to `part`, `assembly` or `relief`. Omit `--include` for printer constraints only. Add `history` with `--material` for recognized fixes and matching fits. Use `--measurements FILE` or `--status-file FILE` only for files the maker selects. `--live` instead of a status file contacts the printer and requires an explicit request.
+- Show the preview before design. Resolve missing fit dimensions, stale stock and mismatched printers with the maker. Treat ordered parts as unavailable and unreported facts as unknown. Never inherit facts or approvals from a previous chat.
+- For handoff, offer the reviewed Markdown to copy. To save, have the maker run the same command locally with `--save NEW_DIR` and choose `save`, `copy`, `refresh` or `cancel`. Refresh after swaps. Share only the reviewed brief, never raw ledgers or status. Shared copies cannot be recalled.
 
 ## 1. `doctor` — Environment and dependency check
 
@@ -33,18 +45,13 @@ Slots are numbered across every AMS unit (`A1`-`A4` = 1-4, `B1`-`B4` = 5-8). On 
 
 ## 3. `concept` — Filament-honest design visualization
 
-1. Run `status` first (`> "$PPP_RUN_DIR/status.json"`) so you have the exact live hex palette from `ams_slots`, and check your full owned spool shelf (loaded + off-printer closet spools) via:
-   ```bash
-   python3 "$SCRIPTS_ROOT/bambu_spools.py" palette --ams-status "$PPP_RUN_DIR/status.json"
-   ```
-   Optionally sync newly loaded spools into your local shelf inventory with `bambu_spools.py sync-ams --ams-status "$PPP_RUN_DIR/status.json"`.
-2. Check the user's local hardware drawer (`python3 "$SCRIPTS_ROOT/bambu_hardware.py" suggest --topic "<theme>"`) so you can proactively propose interactive upgrades (magnets, NFC tags, 608 bearings, LED pucks, MX clickers, bobble springs, pull-back motors, wind-up walkers) using parts they already own.
-3. Read `references/design-and-cad-rules.md`.
-4. Generate 2-3 visual options restricted strictly to hex colors the user actually owns (loaded AMS slots first, plus optional 1-2 spool-swap options from `shelf_spools` accompanied by an explicit swap plan from `bambu_spools.py plan-swaps --ams-status "$PPP_RUN_DIR/status.json" --colors "<c1>,<c2>,<c3>,<c4>"`). Never silently use colors missing from both the AMS and shelf without flagging them.
+1. Follow `brief` above. Suggest interactive upgrades only from confirmed on-hand parts.
+2. Read `references/design-and-cad-rules.md` for the relevant geometry. Use the approved palette instead of requesting more data.
+3. Generate 2-3 options using confirmed hex colors. Identify shelf swaps. With a current authorized status file, show exact swaps using `bambu_spools.py plan-swaps --ams-status "$PPP_RUN_DIR/status.json" --colors "<c1>,<c2>,<c3>,<c4>"`.
 
 ## 4. `build` — HueForge oil painting or CAD/mesh authoring
 
-1. Read `references/design-and-cad-rules.md`.
+1. Follow `brief` above and read `references/design-and-cad-rules.md`. For assemblies, confirm part counts, common reference faces, joint travel and tool access. Keep hardware cutouts at real size, check each piece with protrusions and brims, then verify collisions and dry-fit order in the assembled pose.
 2. For mating parts, use `bambu_hardware.py cad-spec --id <part_id>` for starting dimensions and local overrides. Check actual dimensions with calipers, especially when `measure_before_print` is true. Record them in `measurements.json` via `bambu_measurements.py record` and check prior clearances with `bambu_measurements.py suggest`. Test an unverified fit with a 5-step coupon before printing a large housing.
    ```bash
    python3 "$SCRIPTS_ROOT/bambu_fit_test.py" --kind bore --nominal-mm 6.0 --start-clearance 0.2 --output "$PPP_RUN_DIR/fit_coupon.stl"
@@ -90,6 +97,16 @@ Resolve all `BLOCKED` errors (and review any Arachne, coarse multi-color, or noz
 
 ## 6. `slice` — Mandatory post-pack CAD receipt + CLI zero-warning gate
 
+For a Panda candidate, use the accepted child ID from `bambu_prepare.py accept`, the one-based preparation plate number and the operator's local device name. Review all CAD images before slicing. Run:
+
+```bash
+python3 "$SCRIPTS_ROOT/bambu_release.py" review "$CHILD" --plate "$PLATE" --device "$DEVICE"
+```
+
+Optionally pass `--status-file FILE` with saved preflight JSON for stock estimates only. This command calls Studio locally on each checked project and never queries the printer. Show the `attempt_id`, selected `plate_id`, CAD and slice previews, part counts, attended pauses and insert quantities, slot/nozzle map, seconds, grams, purge waste, remaining stock and estimated cost. Label missing amounts or prices unknown. Each packed project contains only Studio plate 1. Stop on any error, including unrecognized toolpath labels. Keep the project for inspection; never substitute a mock, a standalone verdict or a different plate. For a print request continue to Section 7.
+
+For standalone local plates only:
+
 ```bash
 set -euo pipefail
 SCRIPTS_ROOT="${PPP_SCRIPTS_DIR:-${PPP_HOME:-$HOME/.panda-panda-panda}/scripts}"
@@ -124,9 +141,15 @@ python3 "$SCRIPTS_ROOT/bambu_slice_gate.py" slice \
 
 Visually inspect `$OUT_DIR/cad_turnaround.png`, `$OUT_DIR/assembled_preview.png` (when multi-part), and `$OUT_DIR/plate_1.png`, and confirm `verdict == "PROCEED"` before opening the GUI. Note: `--hardware` weight certification (such as `windup_walking_small` `<= 20 g`) requires an isolated 1-object shell slice because Bambu Studio `slice_info.config` reports plate-wide grams only.
 
-## 7. `print` — Clear-bed check, stealth single-instance send, and `RUNNING` confirmation
+## 7. `print` — Local operator handoff
 
-1. Confirm live `state` is `IDLE` or `FINISH` via `bambu_preflight.py status`. If the previous job finished cleanly (`FINISH`), a verified completed-job identifier matches the exact sliced `.gcode.3mf`, and the send-time slot mapping is known, log manual-slot filament usage idempotently with `--only-manual-slots` so RFID slots are never double-deducted (never pass `--assume-full` automatically; skip if job identity, slot mapping, or starting weight is uncertain):
+1. Review the exact project in Section 6. For Panda candidates recheck the files with `python3 "$SCRIPTS_ROOT/bambu_release.py" show "$ATTEMPT"`. Ask the operator to confirm the type and physical count of each insert for the selected plate. Ordered items do not count. Resolve missing or insufficient drawer inventory first. On denial, run `cancel "$ATTEMPT"` instead of handoff.
+2. For Panda candidates have the operator run the following locally, repeating `--on-hand ID=COUNT` for each insert type by inventory ID, or omitting it for plates without inserts:
+   ```bash
+   python3 "$SCRIPTS_ROOT/bambu_release.py" handoff "$ATTEMPT" --on-hand magnet=2
+   ```
+3. Give the selected `sliced` and `packed` paths and the operator checklist in `references/host-adapter.md`. Stop at manual handoff. It is not a ready, sent or running job. Do not click Send, retry or deduct filament. If the outcome is uncertain, only the operator may reconcile it against the device.
+4. After the operator identifies the actual job and supplies the final sliced plate, recheck it before generating guides. Distinguish operator reports from verified completion. If a previous job finished cleanly (`FINISH`), a verified completed-job identifier matches the exact sliced `.gcode.3mf`, and the send-time slot mapping is known, log manual-slot filament usage idempotently with `--only-manual-slots` so RFID slots are never double-deducted (never pass `--assume-full` automatically; skip if job identity, slot mapping, or starting weight is uncertain):
    ```bash
    python3 "$SCRIPTS_ROOT/bambu_spools.py" log-usage \
      --from-3mf "$LAST_GCODE_3MF" \
@@ -135,13 +158,7 @@ Visually inspect `$OUT_DIR/cad_turnaround.png`, `$OUT_DIR/assembled_preview.png`
      --job-key "$VERIFIED_JOB_KEY" \
      --only-manual-slots
    ```
-2. Open the verified `.3mf` silently: `open -g -a BambuStudio "$PACKED_3MF"`.
-3. Follow `references/host-adapter.md`:
-   - Check the live bed camera on the `Device` tab autonomously first (confirming a visually clear, current `Live` frame rather than a stale `Non-live image` cache). Only ask the user if camera access is unavailable or the bed appears occupied.
-   - If any required slot has `needs_manual_assignment: true`, widen window (`1580 x 900`) and assign `Bambu PLA Basic` + color in `Device` tab.
-   - Click `Slice plate`, click `Print plate`, verify printer name and exact 1-to-1 AMS slot mapping in the Send dialog screenshot, then click `Send`.
-4. Confirm `state == "RUNNING"` and `print_error == 0` via `bambu_preflight.py status`.
-5. Automatically run the post-print animated guide check on the sent `.3mf` (passing `--manifest` whenever `PLATE_MANIFEST` is set, and supplying an assembly-level `--manifest` when the final plate of a multi-plate build is a single object joining parts printed on an earlier plate):
+5. For standalone plates run the post-print animated guide check on the sent `.3mf` (passing `--manifest` whenever `PLATE_MANIFEST` is set, and supplying an assembly-level `--manifest` when the final plate of a multi-plate build is a single object joining parts printed on an earlier plate):
    ```bash
    python3 "$SCRIPTS_ROOT/bambu_guide.py" inspect-steps \
      --input "$PACKED_3MF" \

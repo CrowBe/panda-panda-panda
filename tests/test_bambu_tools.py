@@ -8,6 +8,7 @@ import re
 import shutil
 import stat
 import struct
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -23,10 +24,13 @@ import bambu_3mf_pack  # noqa: E402
 import bambu_cad_preview  # noqa: E402
 import bambu_fit_test  # noqa: E402
 import bambu_guide  # noqa: E402
+import bambu_log  # noqa: E402
 import bambu_measurements  # noqa: E402
 import bambu_preflight  # noqa: E402
+import bambu_release  # noqa: E402
 import bambu_slice_gate  # noqa: E402
 import bambu_viewer  # noqa: E402
+from test_bambu_release import attempt, candidate, studio  # noqa: E402,F401
 
 
 def _make_box_stl(path: Path, dx: float, dy: float, dz: float, z0: float = 0.0, drop_last_face: bool = False) -> Path:
@@ -1397,6 +1401,94 @@ async function waitUntil(pred, label, timeoutMs = 10000) {{
         server.server_close()
         if state.get("_tmp_dir") is not None:
             state["_tmp_dir"].cleanup()
+
+
+def test_retro_tv_dock_example_stops_at_preparation(tmp_path, monkeypatch):
+    pytest.importorskip("manifold3d")
+    import bambu_import
+    import bambu_prepare
+
+    monkeypatch.setenv("PPP_HOME", str(tmp_path / "workshop"))
+    subprocess.run([sys.executable, REPO_ROOT / "examples/retro_tv_dock.py", "--outdir", tmp_path], check=True)
+    settings = json.loads((tmp_path / "settings.json").read_bytes())
+    parts = json.loads((tmp_path / "parts.json").read_bytes())
+    first = bambu_import.import_model(tmp_path / "first.3mf", expectations=parts)
+    assert first["missing"] == {"knob": 1}
+    assert bambu_prepare.preview(first["candidate_id"], settings)["verdict"] == "BLOCKED"
+    revised = bambu_import.import_model(tmp_path / "revised.3mf", parent_id=first["candidate_id"])
+    assert revised["counts"] == {"knob": 2, "dock": 1}
+    preview = bambu_prepare.preview(revised["candidate_id"], settings)
+    assert preview["verdict"] == "REVIEW" and preview["assembly"]["verdict"] == "OK"
+    assert preview["plates"][0]["pause_layers"][0]["z_mm"] == 5
+    # The token pocket must still be open above the requested pause.
+    import xml.etree.ElementTree as ET
+    with zipfile.ZipFile(tmp_path / "revised.3mf") as archive:
+        dock = ET.fromstring(archive.read("3D/dock.model")).find(".//{*}object")
+    pocket = [float(v.get("z")) for v in dock.iterfind(".//{*}vertex")
+              if abs(float(v.get("x")) - 32) < 5 and abs(float(v.get("y"))) < 5]
+    assert min(pocket) + 2 < 5 < max(pocket)
+    assert preview["studio"] == preview["physical_fit"] == "pending"
+
+
+def test_guide_attempt_expires_at_handoff_and_rechecks_final_slice(attempt, tmp_path, capsys):
+    page = tmp_path / "guide.html"
+    args = ["attempt", attempt, "--out-html", str(page)]
+    assert bambu_guide.main(args) == 0
+    assert "review only" in page.read_text()
+    job = bambu_release.handoff(attempt, {"magnet": 2})
+    assert bambu_guide.main(args + ["--check"]) == 2
+    final = tmp_path / "gui.gcode.3mf"
+    args += ["--final-plate", str(final)]
+    for z in (5, 6):
+        with zipfile.ZipFile(job["plates"][0]["sliced"]) as src, zipfile.ZipFile(final, "w") as dst:
+            for member in src.namelist():
+                data = src.read(member)
+                if member.endswith(".gcode"):
+                    data = data.replace(b"Z_HEIGHT: 5", f"Z_HEIGHT: {z}".encode())
+                if member.endswith("project_settings.config"):
+                    data = json.dumps(dict(json.loads(data), enable_support="1", brim_type="outer_only", brim_width="4"))
+                dst.writestr(member, data)
+        assert bambu_guide.main(args + ["--check"]) == 2
+        capsys.readouterr()
+        if z == 6:
+            assert bambu_guide.main(args) == 2
+            assert "pause" in capsys.readouterr().out
+            continue
+        assert bambu_guide.main(args) == 0
+        guide = json.loads(capsys.readouterr().out)
+        assert [s["kind"] for s in guide["steps"]] == ["pause_insert", "disconnect_supports", "disconnect_brim"]
+        assert all(text in page.read_text() for text in ("5 mm", "magnet", "dock", "4 mm", "unverified"))
+        assert bambu_guide.main(args + ["--check"]) == 0
+        movie = tmp_path / "movie.mp4"
+        movie.write_bytes(b"test movie")
+        assert bambu_guide.main(args + ["--video", str(movie)]) == 0
+        assert "data:video/mp4" in page.read_text() and "magnet" in page.read_text()
+        assert bambu_guide.main(args + ["--check"]) == 0
+        assert bambu_log.main(["track", attempt, "--job-id", "job-7", "--final-plate", str(final)]) == 0
+        # Even another valid archive isn't the one the operator linked to the job.
+        assert bambu_guide.main(args[:-1] + [job["plates"][0]["sliced"]]) == 2
+
+
+def test_guide_attempt_assembles_only_explicit_instances(tmp_path, monkeypatch, capsys):
+    mesh = _make_box_stl(tmp_path / "base.stl", 10, 10, 4)
+    detail = _make_box_stl(tmp_path / "detail.stl", 5, 5, 2, z0=4)
+    plate = tmp_path / "packed.3mf"
+    _pack_helper(tmp_path, {"objects": [
+        {"name": "body", "parts": [{"source": mesh.name}, {"source": detail.name, "extruder": 2}]},
+        {"name": "spare", "parts": [{"source": mesh.name}], "transform": "1 0 0 0 1 0 0 0 1 50 50 0"},
+    ]}, plate)
+    job = dict(state="review", plate_id=2, settings={}, plates=[{"instance_ids": ["other"]}, {
+        "packed": str(plate), "sliced_sha256": "a" * 64, "plate_id": 2, "instance_ids": ["body", "spare"],
+        "inserts": [], "pauses_mm": [], "supports": "0", "brim_type": "no_brim"}])
+    monkeypatch.setattr(bambu_release, "load_attempt", lambda aid: job)
+    page = tmp_path / "guide.html"
+    args = ["attempt", "demo", "--out-html", str(page)]
+    assert bambu_guide.main(args) == 0
+    assert "glue" not in page.read_text() and "assembly" not in [s["kind"] for s in json.loads(capsys.readouterr().out)["steps"]]
+    job["settings"]["assembly_steps"] = [{"instance_id": "body", "do": "Seat the puck"},
+                                         {"instance_id": "other", "do": "Not this plate"}]
+    assert bambu_guide.main(args) == 0
+    assert "Seat the puck" in page.read_text() and "Not this plate" not in page.read_text()
 
 
 def test_guide_inspect_steps_detects_supports_brim_pause_and_multipart(tmp_path: Path) -> None:

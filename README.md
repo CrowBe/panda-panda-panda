@@ -12,7 +12,9 @@
 
 [Get Panda Builds v1.1.0](https://github.com/mvanhorn/panda-panda-panda/releases/tag/v1.1.0) · [Optional MCP connectors](https://github.com/mvanhorn/panda-panda-panda/blob/v1.1.0/docs/connectors.md) · [Claude Skill for single-part STL checks (ZIP)](https://github.com/mvanhorn/panda-panda-panda/releases/download/v1.1.0/panda-context.zip)
 
-## Print with the local skill on `main`
+The examples use local models and simulated chat connections. We haven’t verified live assistant integrations, a real Claude export, a Bambu Studio round trip or physical fit.
+
+## Print with the local skill
 
 You describe what you want to make - a custom clicker plaque of your dog, a Gridfinity drawer organizer, a multi-color toy with embedded magnets, or a photo turned into a textured filament painting - and Panda Panda Panda handles the whole loop from idea to physical object:
 
@@ -21,8 +23,8 @@ You describe what you want to make - a custom clicker plaque of your dog, a Grid
 - Runs automated FDM printability checks (watertight mesh, overhangs, thin walls, warp risk, cutter-corner keepout) and picks the best print orientation
 - Auto-arranges parts on the bed with real material presets (temps, speeds, cooling fans) across 11 Bambu Lab printers
 - Slices headlessly through Bambu Studio with zero warnings, calculates purge waste and dollar cost, and checks you have enough filament left on the spool
-- Checks the live printer camera to make sure the bed is empty and sends the print in the background (macOS)
-- Automatically builds an animated assembly or support-removal guide if your print has multiple pieces, pause-in magnets, or supports
+- Hands the checked plate to you for final review and manual Send in Bambu Studio
+- Builds an animated assembly, insert or support-removal guide for the selected plate
 - Decodes cryptic Bambu HMS error codes, checks AMS humidity, and logs past prints so it remembers what worked and what failed
 
 > Wondering why it's called Panda Panda Panda? Listen to [this song](https://www.youtube.com/watch?v=E5ONTXHS2mM). 🐼
@@ -65,7 +67,7 @@ Prints with tree supports, brims, or standing stabilizer fins get a looping disc
 
 ## Start in 2 minutes
 
-For the **Panda Builds editor and workshop tools**, follow the [v1.1.0 installation instructions](https://github.com/mvanhorn/panda-panda-panda/releases/tag/v1.1.0). The steps below install the Claude Code and Codex skill from `main`.
+Follow the steps below to install the local skill for Claude Code or Codex. For the browser editor, follow the [Panda Builds setup guide](docs/builds.md#run-the-local-editor).
 
 ### 1. Clone and install the skill
 
@@ -75,9 +77,9 @@ cd panda-panda-panda
 ./install.sh
 ```
 
-`install.sh` copies the pure-stdlib scripts, `cad_lib/`, and official Bambu Studio printer templates into `~/.panda-panda-panda/` and installs the `panda-panda-panda` agent skill for Claude Code (`~/.claude/skills/panda-panda-panda`) and Codex (`~/.codex/skills/panda-panda-panda`, if present).
+`install.sh` copies the scripts, `cad_lib/`, Builds editor, native examples, requirements files and official Bambu Studio printer templates into `~/.panda-panda-panda/` (or `PPP_HOME`). It installs the `panda-panda-panda` agent skill for Claude Code (`~/.claude/skills/panda-panda-panda`) and Codex (`~/.codex/skills/panda-panda-panda`, if present).
 
-All 13 core scripts under `scripts/` run on Python 3.9+ standard library with zero pip dependencies.
+The core scripts use the Python 3.9+ standard library. The installer doesn't install the [optional Python 3.12 editor, service or solver dependencies](docs/builds.md#run-the-local-editor) or start a service.
 
 ### 2. Tell it which Bambu printer you have and check your setup
 
@@ -92,7 +94,7 @@ python3 scripts/bambu_preflight.py doctor
 
 - `bambu_studio` is needed for headless CLI slicing (`bambu_slice_gate.py slice`).
 - `bambu_cli` is needed for live LAN printer status, AMS slot/humidity reads, and runway checks (`status`, `runway`, `--live`). Offline packing, auditing, CAD inspection, orientation scoring, and local inventory work without it.
-- `cua_driver` (macOS) is needed only for hands-free background sending inside Bambu Studio (`print`). Without it, open the verified `.3mf` or `.gcode.3mf` in Bambu Studio and click Send manually.
+- `cua_driver` (macOS) is an optional GUI tool. It isn't required for manual Studio handoff and can't prove which slice reached a printer.
 
 See [Requirements](#requirements) for install links and optional CAD/media tools.
 
@@ -106,16 +108,58 @@ Open Claude Code or Codex and ask for something real:
 - `"Design a fridge magnet holder using the 6x3 magnets in my hardware drawer"`
 - `"My printer paused with error 0700-8006 - what happened and how do I fix it without snapping the filament?"`
 
-### What you can ask it to do (the 12 skill verbs)
+### Share a workshop brief in Claude, ChatGPT or Gemini
+
+See [the chat walkthrough and Claude Skill upload instructions](docs/context.md). To build the optional offline STL checker ZIP from the repository root, run `python3 tools/package_context.py`. Upload only `dist/panda-context.zip`, not your workshop files.
+
+In Claude Code or Codex, ask: **“Preview an offline workshop brief for a two-piece case. Include filament and hardware only. Ask me about missing measurements.”** For a regular chat, run the preview locally and paste only the reviewed Markdown into your first message. Nothing is uploaded automatically. This is a text handoff, not access to Claude's 3D Builds files or your printer.
+
+Register your printer once with a local nickname, then preview as often as you like. Registration records a preference, not an observation. The brief never assumes you own the default printer.
+
+```bash
+SCRIPTS="${PPP_SCRIPTS_DIR:-${PPP_HOME:-$HOME/.panda-panda-panda}/scripts}"
+python3 "$SCRIPTS/bambu_context.py" register --alias desk --printer a1_mini --nozzle 0.4
+python3 "$SCRIPTS/bambu_context.py" brief --target desk --project assembly --include filament hardware
+```
+
+- Without `--include`, the preview omits inventory and history. Pick `part`, `assembly` or `relief` for `--project`. Add `--measurements measurements.json` for recognized dimensions such as `magnet_diameter`, `magnet_thickness` and `magnet_clearance`. Add `history` to `--include` with `--material PLA` for matching calibrated fits and recognized logged fixes such as `added brim`. Custom names and free-form notes stay local.
+- To see loaded colors, supply `--status-file status.json` from the selected machine, or request a printer read explicitly with `--live`. Without either, loaded spools are unknown. A quantity observed before today's UTC date is marked stale; recheck stale and undated amounts. After a swap, update the status file before refreshing.
+- Add `--json` for a machine-readable preview. Add `--save my-brief` to review first, then type `save` to create a **new** folder containing `brief.md` and matching `brief.json`, `copy` to print the reviewed text for copying, `refresh` to reread, or `cancel` to write nothing. Spool and part IDs apply only to that snapshot. Never share `inspect`, status files or raw ledgers. **Shared copies cannot be recalled.**
+
+#### Offline A1 mini example
+
+Run this example after installation. It uses a separate sample workshop and a simulated status file, not your inventory. Type `save` at the prompt.
+
+```bash
+(
+  set -e
+  SCRIPTS="${PPP_SCRIPTS_DIR:-${PPP_HOME:-$HOME/.panda-panda-panda}/scripts}"
+  PPP_HOME=$(mktemp -d)
+  export PPP_HOME
+  python3 "$SCRIPTS/bambu_context.py" register --alias mini --printer a1_mini --nozzle 0.4 >/dev/null
+  python3 "$SCRIPTS/bambu_spools.py" add --id cream --name Cream --hex '#FFFDD0' --material PLA --qty 1 >/dev/null
+  python3 "$SCRIPTS/bambu_hardware.py" add --id magnets_6x3 --qty 4 --status ordered >/dev/null
+  echo '{"printer":{"model":"N1"},"ams_slots":[{"present":true,"type":"PLA","hex":"#FF9016","rfid_verified":true,"remain_grams":124}]}' > "$PPP_HOME/status.json"
+  python3 "$SCRIPTS/bambu_context.py" brief --target mini --project assembly --material PLA \
+    --status-file "$PPP_HOME/status.json" --include filament hardware --save mini-brief
+)
+```
+
+Paste `mini-brief/brief.md` with: **“Design a two-piece case with a removable magnetic lid. What do you need to measure before sizing the pockets?”** Check for a 180 × 180 × 180 mm build volume, orange PLA loaded (124 g, age unknown), cream PLA on the shelf and four magnets **on order**, not on hand. Ask for measured magnet diameter and thickness rather than trusting the nominal size.
+
+For a multi-part build, list every piece and count repeated parts. Locate matching holes and pegs from the same reference edge. Keep pockets at actual size when scaling the body. Check each oriented piece with its tabs and brim, then check the assembled fit, lid travel and access for tools. Print a small fit coupon first. Mark magnet polarity, plan insertion before closing a cavity and dry-fit everything before gluing.
+
+### What you can ask it to do
 
 | Ask about... | Skill verb | What it does |
 |---|---|---|
+| Workshop brief | `brief` | Previews selected constraints for a design chat without sending them anywhere |
 | Live printer & spools | `status` | Reads loaded AMS colors, remaining grams, missed-RFID bays, humidity, and active HMS errors |
 | Ideas & previews | `concept` | Proposes creative prints using only colors you actually own (AMS + shelf) with realistic previews |
 | Designing 3D parts | `build` | Builds HueForge reliefs or parametric CAD parts (Gridfinity, Multiboard, magnets, switches, joints) |
 | Bed layout & materials | `pack` | Auto-arranges parts on the plate, applies 18 real material profiles, sets `--pause-z`, and audits spacing |
 | Pre-print safety check | `slice` | Runs FDM physics checks, renders multi-angle PNGs, slices with zero warnings, checks cost and filament runway |
-| Sending to the printer | `print` | Verifies an empty bed on camera, maps AMS slots, sends in the background, confirms `RUNNING` |
+| Printer handoff | `print` | Reviews the plate and insert counts. The operator checks the bed and AMS mapping and sends manually. |
 | Post-print help | `guide` | Generates stop-motion assembly videos, support-removal GIFs, or offline 60fps WebGL2 guides |
 | Parts you have on hand | `hardware` | Tracks magnets, bearings, NFC tags, LED pucks, and motors in your local drawer and suggests builds |
 | Spools on your shelf | `spools` | Tracks off-printer spools, plans minimum AMS swaps (dual-nozzle aware), and flags low spools |
@@ -136,8 +180,8 @@ Panda Panda Panda turns those failures into automated checks before filament lea
    bambu_spools.py + hardware        bambu_measurements.py
             |                                 |
             v                                 v
-4. Send, guide & remember    <-   3. Orient, pack, lint & slice
-   Bambu Studio + cua-driver         bambu_3mf_pack.py (--auto-arrange, 18 materials)
+4. Review, guide & remember  <-   3. Orient, pack, lint & slice
+   bambu_release.py + Studio         bambu_3mf_pack.py (--auto-arrange, 18 materials)
    bambu_guide.py                    bambu_cad_preview.py (orient, FDM physics checks)
    bambu_log.py                      bambu_viewer.py + bambu_slice_gate.py
 ```
@@ -174,11 +218,11 @@ When a tight fit matters, `bambu_fit_test.py` generates a pure-stdlib binary STL
 
 `bambu_slice_gate.py` normalizes `--export-3mf` to a bare relative filename so Bambu Studio CLI does not drop the output, checks `return_code == 0` and empty `warning_message`, verifies the SHA-256 CAD receipt, parses real print time and filament grams from `Metadata/slice_info.config`, extracts `plate_1.png`, maps every object's `identify_id` and `pick_id` bounding box for mid-print Skip Objects, streams `plate_<N>.gcode` line-by-line for model vs flush/prime-tower waste grams and reconciled per-slot USD cost, and checks live AMS runway with a 15% safety buffer.
 
-`bambu_log.py` records verified `PROCEED` prints (checking content SHA-256 identity) into an atomic, sidecar-locked local history at `~/.panda-panda-panda/print_log.json`, tracking outcomes, failure modes, HMS codes, and verified fixes.
+`bambu_log.py` keeps local history at `~/.panda-panda-panda/print_log.json`. A `PROCEED` verdict checks the slice, not delivery. Use `track` to link a job to its final plate, `update-outcome` for progress, HMS recovery and outcomes, and `confirm-fit` after a physical test.
 
-### Stealth background sending on macOS
+### Operator review in Bambu Studio
 
-The bundled agent skill reuses a single Bambu Studio window (`open -g -a BambuStudio`), verifies an empty build plate on the live printer camera, assigns any missed-RFID slots in the Device tab, checks exact 1-to-1 AMS mapping in the Send dialog, and confirms `state: RUNNING` with `print_error: 0` without stealing focus or moving your cursor.
+For imported designs, follow [the import, preview, acceptance and release walkthrough](docs/claude-3d-builds.md). Check the final slice, pauses, device, idle state, alerts, empty bed, nozzle, AMS mapping and filament margin yourself. Only the operator clicks Send. After a re-slice, check the new archive and regenerate the guide with `bambu_guide.py attempt` rather than relying on the earlier instructions.
 
 ### Animated post-print assembly and disconnect guides
 
@@ -274,7 +318,7 @@ python3 scripts/bambu_log.py stats
 | Bambu CLI (from Printing Press) | Local LAN MQTT/FTPS printer telemetry, live AMS slot colors and grams, and runway checks | [mvanhorn/printing-press-library](https://github.com/mvanhorn/printing-press-library) (`bambu` / `bambu-pp-cli`) |
 | Bambu Studio | Desktop slicer and headless CLI (`--slice 0 --export-3mf`) | [bambulab.com/en/download/studio](https://bambulab.com/en/download/studio) |
 | Python 3.9+ | Runs all core scripts (`scripts/bambu_*.py`) with zero pip dependencies | System Python or Homebrew |
-| `cua-driver` (macOS, optional for automated sending) | Background GUI automation for Bambu Studio camera check, AMS assignment, and Send | `cua-driver` CLI |
+| `cua-driver` (macOS, optional) | GUI tooling detected by `doctor`; not required to prepare or review plates | `cua-driver` CLI |
 
 ### Optional 3D CAD authoring libraries
 
@@ -537,12 +581,14 @@ python3 scripts/bambu_guide.py render-webgl \
 
 ## Starter examples
 
+- [examples/hinged.json](examples/hinged.json): [Edit a removable compartment with a hinged lid](docs/builds.md), compare revisions and export a four-color model. The [slider](docs/motion.md), [beam](docs/stress.md) and [flat-stock shelf](examples/shelf.json) demonstrate different tools.
+- [examples/retro_tv_dock.py](examples/retro_tv_dock.py): Generate two original 3MF snapshots, catch a missing dial and prepare a corrected dock with a puck recess, cable channel and attended insert. [Run the example](docs/claude-3d-builds.md).
 - [examples/hueforge_oil_painting_starter.py](examples/hueforge_oil_painting_starter.py): Turn any image into a `0.08 mm` 4-slab HueForge ("oil painting") relief tile with Beer-Lambert optical preview, watertight `.npz` meshes, and a ready-to-pack `.3mf` manifest.
 - [examples/mx_clicker_plaque_starter.py](examples/mx_clicker_plaque_starter.py): Parametric Cherry/OUTEMU MX mechanical switch clicker wall plaque frame (`140 x 176 mm`, `14.10 x 14.10 mm` snap socket, top keyhole hanger, 4 Command-strip corner recesses, raised banner text, and matching sculpted MX keycap).
 
 ## Agent skill
 
-Running `./install.sh` installs the `panda-panda-panda` skill for Claude Code and Codex. It routes natural-language requests through twelve verbs (`status`, `concept`, `build`, `pack`, `slice`, `print`, `guide`, `hardware`, `spools`, `log`, `troubleshoot`, `doctor`), wires each step to the scripts in `scripts/`, decodes live HMS alerts and AMS humidity telemetry, reports per-object skip-object pick maps and flush/prime-tower waste & cost in slice verdicts, checks both your local spool shelf and hardware drawer during ideation and CAD authoring, tracks local print outcomes and fixes in `~/.panda-panda-panda/print_log.json`, displays animated assembly and disconnect guides automatically after prints with post-print steps, and includes physical recovery runbooks for AMS feeder overloads (`0700-8006`, `0700-8007`, `0700-8010`), 30-second AMS 2 Pro spool swaps, and tight print-in-place flexi joints.
+Running `./install.sh` installs the `panda-panda-panda` skill for Claude Code and Codex. It routes the requests above to scripts in `scripts/`, decodes live HMS alerts and AMS humidity telemetry, reports per-object skip-object pick maps and flush/prime-tower waste & cost in slice verdicts, checks selected workshop facts during ideation and CAD authoring, tracks local print outcomes and fixes in `~/.panda-panda-panda/print_log.json`, displays animated assembly and disconnect guides automatically after prints with post-print steps, and includes physical recovery runbooks for AMS feeder overloads (`0700-8006`, `0700-8007`, `0700-8010`), 30-second AMS 2 Pro spool swaps, and tight print-in-place flexi joints.
 
 ## Repository layout
 
@@ -558,10 +604,19 @@ panda-panda-panda/
 │   └── hardware/                               # Part-to-result visuals for hardware drawer add-ons (magnets, NFC, 608, LED, motors/springs)
 ├── install.sh                                  # Installs scripts, cad_lib, template, and agent skill
 ├── requirements-cad.txt                        # Optional Python 3D CAD authoring deps
+├── requirements-builds.txt                     # Optional native CAD editor and patterns
+├── requirements-analysis.txt                   # Builds plus motion and stress solvers
+├── requirements-service.txt                    # Shared projects and MCP transport
+├── builds/                                     # Local editor, web UI, service and analysis
 ├── data/
 │   ├── bambu_{p2s,x1c,x1e,p1s,p1p,a1,a1_mini,h2s,h2d,h2d_pro,h2c}_project_settings_template.json
 │   └── bambu_h2c_{0.2,0.6,0.8}_project_settings_template.json
 ├── scripts/                                    # Pure Python 3.9+ stdlib (zero pip deps)
+│   ├── bambu_context.py                        # Local printer selection, private inspection and reviewed briefs
+│   ├── bambu_projects.py                       # Revision history and portable project bundles
+│   ├── bambu_import.py                         # STL/3MF inspection, expected parts and revisions
+│   ├── bambu_prepare.py                        # Corrections, assembly checks and packed plates
+│   ├── bambu_release.py                        # Slice evidence, local review and operator handoff
 │   ├── bambu_preflight.py                      # doctor, live AMS status + HMS/humidity/missed-RFID decoding, runway
 │   ├── bambu_3mf_pack.py                       # .3mf packager (auto-arrange, material presets, auto-brim, pause-z), paint remapper, auditor
 │   ├── bambu_cad_preview.py                    # FDM physics linter (incl. cutter keepout), orientation scorer, multi-view PNG, SHA-256 receipt
@@ -576,6 +631,7 @@ panda-panda-panda/
 │   ├── bambu_spools.py                         # filament spool catalog, local shelf inventory, live AMS sync, minimum-swap planner
 │   └── bambu_printers.py                       # 11 Bambu Lab printer profiles: plate, cutter keepout, reach, presets, templates
 ├── tools/
+│   ├── package_context.py                      # Build dist/panda-context.zip for Claude
 │   ├── build_printer_template.py               # maintainer tool: regenerate a printer template from Bambu Studio presets
 │   └── check_with_bambu_studio.py              # maintainer tool: pack test plates and slice them with a real Bambu Studio CLI
 ├── cad_lib/                                    # Optional composable manifold3d CAD primitives (requirements-cad.txt)
@@ -596,9 +652,13 @@ panda-panda-panda/
 │           ├── troubleshooting.md
 │           └── workflow.md
 ├── examples/
+│   ├── organizer.json, hinged.json, shelf.json, beam.json
+│   ├── retro_tv_dock.py
 │   ├── hueforge_oil_painting_starter.py
 │   └── mx_clicker_plaque_starter.py
 └── tests/
+    ├── browser/                                # Playwright journeys
+    ├── test_builds_*.py                        # Optional editor, tools and engineering checks
     ├── test_a1_printer.py
     ├── test_bambu_hardware.py
     ├── test_bambu_hms.py
@@ -620,6 +680,8 @@ python3 -m pytest -v
 ```
 
 All core script tests run offline using pure Python stdlib fixtures (no printer or Bambu Studio installation required). The `cad_lib/` test suite runs automatically when `manifold3d` and the optional CAD libraries from `requirements-cad.txt` are installed.
+
+See [Builds verification](docs/builds.md#reproduce-the-local-checks) for the optional solver, authenticated project and browser tests. They use disposable data and don't require a live account.
 
 To check the printer templates against a real Bambu Studio, `tools/check_with_bambu_studio.py` packs a set of test plates (all 11 printers, every H2C nozzle size, Vortek racks, several AMS units) and slices each one through `bambu_slice_gate.py`:
 
