@@ -1,0 +1,7 @@
+# Optional native editor and solid exchange. Use Python 3.12 in a separate venv.
+-r requirements-cad.txt
+build123d==0.15.0
+nanocct==8.0.2.2
+manifold3d==4.0.0
+trimesh==5.2.6
+pydantic==2.14.4
