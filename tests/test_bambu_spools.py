@@ -60,6 +60,42 @@ def test_inventory_missing_file_returns_empty_ok(tmp_path: Path, capsys: pytest.
     assert res["spools"] == []
 
 
+def test_printer_scoped_bay_memory_and_legacy_locations(tmp_path, capsys):
+    inv = tmp_path / "spools.json"
+    legacy = {"A1": {"spool_id": "bambu_10301", "pinned": True}}
+    inv.write_text(json.dumps({"bay_state": legacy, "spools": [
+        {"id": "bambu_10301", "last_seen_slots": ["A1"]},
+    ]}))
+    rfid = _write_ams_status(tmp_path / "rfid.json", [
+        {"label": "A1", "present": True, "rfid_verified": True, "type": "PLA", "hex": "#0A2989"},
+    ])
+    blank = _write_ams_status(tmp_path / "blank.json", [{"label": "A1", "present": True}])
+
+    def run(command, printer_id, *args):
+        rc, result = _run_cli([command, "--file", str(inv), "--printer-id", printer_id, *args], capsys)
+        assert rc == 0, result
+        return result
+
+    run("sync-ams", "first", "--ams-status", str(rfid))
+    saved = json.loads(inv.read_text())
+    assert saved["bay_state"] == legacy
+    assert saved["spools"][0]["last_seen_slots"] == ["A1"]
+    assert run("inventory", "first", "--ams-status", str(blank))["loaded_slots"][0]["resolution_source"] == "bay_memory"
+    palette = run("palette", "second", "--ams-status", str(blank))
+    assert not palette["loaded_slots"] and not palette["shelf_spools"]
+    assert "bambu_10301" in palette["unknown_location_ids"]
+    plan = run("plan-swaps", "second", "--ams-status", str(blank), "--colors", "10301")
+    assert not plan["ready_without_swaps"] and "bambu_10301" in plan["unknown_location_ids"]
+    manual = _write_ams_status(tmp_path / "manual.json", [
+        {"label": "A1", "present": True, "type": "PLA", "hex": "#0A2989"},
+    ])
+    assert not run("plan-swaps", "second", "--ams-status", str(manual), "--colors", "10601")["ready_without_swaps"]
+    assert run("sync-ams", "second", "--ams-status", str(manual))["synced_slots"] == 0
+    run("pin-slot", "second", "--slot", "A1", "--id", "10301")
+    assert run("plan-swaps", "second", "--ams-status", str(blank), "--colors", "10301")["ready_without_swaps"]
+    assert run("inventory", "first", "--ams-status", str(blank))["loaded_slots"][0]["spool_id"] != "bambu_10301"
+
+
 def test_add_update_ordered_mark_arrived_empty_and_remove_lifecycle(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

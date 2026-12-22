@@ -2,7 +2,7 @@
 
 ## Script resolution and run directory setup
 
-Resolve `SCRIPTS_ROOT` from `$PPP_SCRIPTS_DIR`, `~/.panda-panda-panda/scripts`, or the local repository's `scripts/` directory, and create a timestamped `$PPP_RUN_DIR` for intermediate meshes, previews, receipts, and slice artifacts:
+In Claude Code and Codex resolve `SCRIPTS_ROOT` first. A workshop preview needs only the installed scripts and Python, not a run directory, Studio or a printer. If local access is unavailable or denied, ask for a reviewed brief or manually supplied facts instead of searching other locations.
 
 ```bash
 set -euo pipefail
@@ -11,7 +11,11 @@ SCRIPTS_ROOT="${PPP_SCRIPTS_DIR:-$PPP_ROOT/scripts}"
 if [ ! -f "$SCRIPTS_ROOT/bambu_preflight.py" ] && [ -f "./scripts/bambu_preflight.py" ]; then
   SCRIPTS_ROOT="$(pwd)/scripts"
 fi
+```
 
+For generated meshes, previews, receipts and slice artifacts, check the required scripts and create a timestamped `$PPP_RUN_DIR`:
+
+```bash
 for req in bambu_preflight.py bambu_3mf_pack.py bambu_cad_preview.py bambu_slice_gate.py; do
   if [ ! -f "$SCRIPTS_ROOT/$req" ]; then
     echo "Missing $req under $SCRIPTS_ROOT. Run ./install.sh first." >&2
