@@ -226,6 +226,7 @@ def _pieces(scene, report, workshop, root, home):
     expected = scene['expectations']['inserts']
     recipients = [0] * len(expected)
     specs, items, inserts = {}, [], {}
+    assembly_targets = {}
     for instance in scene['instances']:
         iid = instance['id']
         source_id = instance.get('source_instance_id', iid)
@@ -254,6 +255,9 @@ def _pieces(scene, report, workshop, root, home):
         assigned = [0] * len(protected)
         for index, bodies in enumerate(groups):
             piece_id = iid if len(groups) == 1 else f'{iid}-piece-{index+1}'
+            # Instructions may name the original, a previously split input, or a final piece.
+            for target in {source_id, iid, piece_id}:
+                assembly_targets.setdefault(target, []).append(piece_id)
             if len(groups) > 1:
                 low, high = cad._mesh_bbox(bodies[0]['vertices'])
                 change['protected'] = []
@@ -279,6 +283,14 @@ def _pieces(scene, report, workshop, root, home):
             raise ValueError('Every protected volume must belong to one split piece')
     if any(count != 1 for count in recipients):
         raise ValueError('Resolve missing or ambiguous insert placement; identify protected volumes by insert name')
+    steps = []
+    for step in report['settings'].get('assembly_steps', []):
+        iid = step['instance_id']
+        if iid not in assembly_targets:
+            raise ValueError(f'Assembly instruction for unknown instance {iid}')
+        steps.append(dict(step, piece_ids=assembly_targets[iid]))
+    if steps:
+        report['settings'] = dict(report['settings'], assembly_steps=steps)
     assets = {}
     instances = importer._summarize(items, assets)
     for obj, part in zip(instances, report['parts']):

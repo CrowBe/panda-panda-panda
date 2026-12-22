@@ -19,12 +19,13 @@ from test_layout_and_materials import _write_box_stl
 
 
 @pytest.fixture
-def candidate(tmp_path, monkeypatch):
+def candidate(tmp_path, monkeypatch, request):
     monkeypatch.setenv('PPP_HOME', str(tmp_path))
     op = {'name': 'magnet', 'part': 'dock', 'count': 2, 'pause_mm': 5}
     parent = box(tmp_path, inserts=[op])['candidate_id']
-    stock = {'loaded_slots': [{'slot': 3, 'material': 'PLA', 'hex': '#FF6600'}]}
-    run = prep.preview(parent, CONFIG, workshop={'spools': stock})
+    material = getattr(request, 'param', CONFIG['material'])
+    stock = {'loaded_slots': [{'slot': 3, 'material': material, 'hex': '#FF6600'}]}
+    run = prep.preview(parent, dict(CONFIG, material=material), workshop={'spools': stock})
     child = prep.accept(parent, run['preview_id'])['candidate_id']
     (tmp_path / 'hardware_inventory.json').write_text(json.dumps({
         'parts': [{'id': 'magnet', 'status': 'on_hand', 'qty': 2}]}))
@@ -47,6 +48,15 @@ with zipfile.ZipFile(source) as packed:
     settings = json.loads(packed.read('Metadata/project_settings.config'))
     settings.pop('filament_cost', None)
 fault = os.getenv('SLICE_FAULT')
+filament_type = settings['filament_type'][0]
+if fault == 'wrong-type':
+    filament_type = 'PETG'
+if fault == 'wrong-project-type':
+    settings['filament_type'][0] = 'PETG'
+if fault == 'wrong-preset':
+    settings['filament_settings_id'][0] = 'Bambu PLA Silk @BBL A1M'
+if fault == 'missing-preset':
+    settings.pop('filament_settings_id')
 if fault == 'missing' or (fault == 'missing-knob' and source.parent.name == 'plate-2'):
     name = 'other'
 gc = ';VT0\\nM83\\n; start printing object, unique label id: 1\\nG1 X50 E1000\\n; Z_HEIGHT: 5\\n'
@@ -66,7 +76,7 @@ with zipfile.ZipFile(out / sys.argv[sys.argv.index('--export-3mf') + 1], 'w') as
     archive.writestr('Metadata/slice_info.config', f'<config><plate><metadata key="index" value="1"/>'
         '<metadata key="prediction" value="900"/><metadata key="weight" value="3.03"/>'
         f'<object identify_id="101" name="{name}" skipped="false"/>'
-        f'<filament id="1" color="{settings["filament_colour"][0]}" type="PLA" used_g="3.03"/></plate></config>')
+        f'<filament id="1" color="{settings["filament_colour"][0]}" type="{filament_type}" used_g="3.03"/></plate></config>')
 (out / 'result.json').write_text(json.dumps({'return_code': 0, 'warning_message': 'floating' if fault == 'warn' else '',
     'sliced_plates': [{'index': 1, 'filaments': [{'id': 1, 'total_used_g': 3.03}]}]}))
 ''')
@@ -109,6 +119,14 @@ def test_other_project_missing_knob_blocks_selected_plate(tmp_path, studio, monk
 def test_slice_failures(candidate, studio, monkeypatch, fault, reason):
     monkeypatch.setenv('SLICE_FAULT', fault)
     with pytest.raises(ValueError, match=reason):
+        release.review(candidate, 1, 'bench')
+
+
+@pytest.mark.parametrize('candidate', ['pla-matte'], indirect=True)
+@pytest.mark.parametrize('fault', ['wrong-type', 'wrong-project-type', 'wrong-preset', 'missing-preset'])
+def test_sliced_material_mismatch(candidate, studio, monkeypatch, fault):
+    monkeypatch.setenv('SLICE_FAULT', fault)
+    with pytest.raises(ValueError, match='material'):
         release.review(candidate, 1, 'bench')
 
 
@@ -204,6 +222,29 @@ def test_insufficient_or_ordered_stock(attempt, tmp_path):
 
 def approve(aid, device):
     return release.approve(aid, device, on_hand={'magnet': 2}, confirm=lambda review: True)
+
+
+@pytest.mark.parametrize('candidate,family,variant', [('petg-hf', 'PETG', 'PETG HF'),
+    ('pla-matte', 'PLA', 'PLA Matte'), ('pla-silk', 'PLA', 'PLA Silk')], indirect=['candidate'])
+def test_sliced_variant_requires_separate_stock_evidence(candidate, studio, family, variant):
+    device = Device()
+    device.slot['type'] = family
+    review = release.review(candidate, 1, 'bench', status=device.live)
+    row, = review['plates'][0]['slot_map']
+    assert row['material'] == pack._normalize_material_preset_key(variant)
+    assert row['remaining_g'] is None
+    with pytest.raises(ValueError, match='Unverified filament'):
+        approve(review['attempt_id'], device)
+    device.slot['sub_brand'] = variant
+    device.slot['rfid_verified'] = False
+    with pytest.raises(ValueError, match='Unverified filament'):
+        approve(review['attempt_id'], device)
+    device.slot['rfid_verified'] = True
+    assert approve(review['attempt_id'], device)['state'] == 'approved'
+    device.slot['sub_brand'] = family + ' Basic'
+    with pytest.raises(ValueError, match='Unverified filament'):
+        release.dispatch(review['attempt_id'], device)
+    assert not device.calls
 
 
 def test_concurrent_single_use(attempt):

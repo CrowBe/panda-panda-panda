@@ -20,6 +20,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
+import bambu_3mf_pack as pack
 import bambu_cad_preview as cad
 
 
@@ -194,16 +195,41 @@ def _index(value, size):
     return int(value)
 
 
+def _slot_label(values, index, count):
+    # As in the packer, a setting can be shared or have a block of nozzle variants per slot.
+    if not isinstance(values, list) or not values:
+        return ""
+    if len(values) == 1:
+        index = 0
+    elif len(values) % count == 0:
+        index *= len(values) // count
+    if index >= len(values) or values[index] is None:
+        return ""
+    value = values[index]
+    if not isinstance(value, str) or len(value) > 1024:
+        raise ValueError("invalid Bambu filament label")
+    return value.strip()
+
+
 def _bambu_metadata(archive):
     # Only appearance and labels cross this boundary; no presets, paths or commands.
-    colors, labels = [], {}
+    filaments, labels = [], {}
     if "Metadata/project_settings.config" in archive.namelist():
         settings = json.loads(archive.read("Metadata/project_settings.config"))
         if not isinstance(settings, dict):
             raise ValueError("invalid Bambu project metadata")
         colors = settings.get("filament_colour", [])
-        if not isinstance(colors, list):
+        if not isinstance(colors, list) or len(colors) > MAX_NODES:
             raise ValueError("invalid Bambu palette")
+        presets = {spec["settings_prefix"]: spec["filament_type"] for spec in pack.MATERIAL_PRESETS.values()}
+        for index, color in enumerate(colors):
+            material = _slot_label(settings.get("filament_type"), index, len(colors))
+            profile = _slot_label(settings.get("filament_settings_id"), index, len(colors))
+            # A known label can refine PLA to PLA Matte, but not override an explicit PETG type.
+            prefix = profile.partition(" @BBL ")[0]
+            if prefix in presets and (not material or material.upper() == presets[prefix]):
+                material = prefix.partition(" ")[2]
+            filaments.append((color, material or None))
     if "Metadata/model_settings.config" in archive.namelist():
         for obj in _xml(archive, "Metadata/model_settings.config").findall("object"):
             for node in [obj, *obj.findall("part")]:
@@ -217,7 +243,7 @@ def _bambu_metadata(archive):
                         if field in labels[key] or len(meta.attrib["value"]) > 1024:
                             raise ValueError("ambiguous Bambu metadata")
                         labels[key][field] = meta.attrib["value"]
-    return colors, labels
+    return filaments, labels
 
 
 class _Package:
@@ -227,7 +253,7 @@ class _Package:
         self.archive = archive
         self.targets = _relationships(archive)
         self.root = self.targets[""][0]
-        self.colors, self.labels = _bambu_metadata(archive)
+        self.filaments, self.labels = _bambu_metadata(archive)
         self.models = {}
         self.palette = {}
         self.vertices = self.triangles = self.nodes = 0
@@ -283,9 +309,9 @@ class _Package:
                 slot = int(extruder)
             else:
                 return None
-            if not 1 <= slot <= len(self.colors):
+            if not 1 <= slot <= len(self.filaments):
                 raise ValueError("missing Bambu palette entry")
-            color = self.colors[slot - 1]
+            color, material = self.filaments[slot - 1]
         if not isinstance(color, str) or not re.fullmatch(r"#[0-9A-F]{6}(?:FF)?", color.upper()):
             raise ValueError("invalid or translucent color; export opaque colors")
         return self.palette.setdefault((color[:7].upper(), material), len(self.palette))
