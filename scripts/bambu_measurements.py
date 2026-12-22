@@ -297,7 +297,26 @@ def material_key(material: str) -> str:
 
 
 def _history_key(printer: str, material: str, nozzle_mm: float, start_mm: float) -> str:
-    return f"{printer.strip().lower()}|{material.strip().lower()}|{round(float(nozzle_mm), 2):.2f}|{round(float(start_mm), 3):.3f}"
+    return f"{printer.strip().lower()}|{material_key(material)}|{round(float(nozzle_mm), 2):.2f}|{round(float(start_mm), 3):.3f}"
+
+
+def _canonical_history_key(key: str) -> str:
+    parts = key.split("|")
+    if len(parts) != 4:
+        return key
+    parts[1] = material_key(parts[1])
+    return "|".join(parts)
+
+
+def fit_history(path: Path) -> Dict[str, Any]:
+    """Read legacy labels and preset keys as one calibration, newest result first."""
+    history = _load_json_dict(path, {"entries": {}})
+    fits = {}
+    for raw_key, entry in history["entries"].items():
+        key = _canonical_history_key(raw_key)
+        if key not in fits or entry.get("confirmed_at", "") >= fits[key].get("confirmed_at", ""):
+            fits[key] = entry
+    return fits
 
 
 def confirm_measurement(
@@ -333,6 +352,9 @@ def confirm_measurement(
     hist = _load_json_dict(hpath, {"schema_version": "1.0", "entries": {}})
     entries = hist.setdefault("entries", {})
     key = _history_key(printer, material, nozzle_mm, started_at)
+    for old_key in list(entries):
+        if old_key != key and _canonical_history_key(old_key) == key:
+            del entries[old_key]
     entries[key] = {
         "printer": printer.strip(),
         "material": material,
@@ -356,15 +378,8 @@ def suggest_clearance(
 ) -> Dict[str, Any]:
     """Look up whether an earlier fit test on this printer/material/nozzle empirically calibrated start_mm."""
     hpath = history_path or DEFAULT_HISTORY_PATH
-    hist = _load_json_dict(hpath, {"schema_version": "1.0", "entries": {}})
-    entries = hist.get("entries") or {}
-    preset = material_key(material)
-    # Older ledgers used the literal label, including spaces.
-    for label in (preset, material, preset.replace("-", " ")):
-        entry = entries.get(_history_key(printer, label, nozzle_mm, start_mm))
-        if entry is not None:
-            break
-    else:
+    entry = fit_history(hpath).get(_history_key(printer, material, nozzle_mm, start_mm))
+    if entry is None:
         return {
             "found": False,
             "start_mm": round(float(start_mm), 4),

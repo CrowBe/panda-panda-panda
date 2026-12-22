@@ -204,8 +204,7 @@ def _dimensions(path: Optional[Path], printer: Optional[str], material: Optional
     for entry in measurements["measurements"].values():
         entry["applicable"] = applies(entry)
     history = _home() / "data" / "tolerance_history.json"
-    records = bambu_measurements._load_json_dict(history, {"entries": {}})
-    fits = [entry for entry in records["entries"].values()
+    fits = [entry for entry in bambu_measurements.fit_history(history).values()
             if entry.get("printer") and entry.get("material") and entry.get("nozzle_mm") and applies(entry)]
     return {
         "measurements": measurements,

@@ -62,6 +62,27 @@ def test_operator_tracking_is_idempotent_and_preserves_cancellation(attempt, cap
     assert bambu_log.compute_stats(path)["overall_success_rate_pct"] == 0
 
 
+def test_reconfirming_legacy_spool_label_replaces_only_matching_fit(tmp_path, monkeypatch):
+    monkeypatch.setenv("PPP_HOME", str(tmp_path))
+    history = tmp_path / "data" / "tolerance_history.json"
+    history.parent.mkdir()
+    old = dict(printer="a1_mini", material="petg hf", nozzle_mm=0.4, start_mm=0.2,
+               measurement_name="clearance", confirmed_mm=0.25)
+    history.write_text(json.dumps({"entries": {
+        "a1_mini|petg hf|0.40|0.200": old,
+        "a1_mini|petg hf|0.60|0.200": dict(old, nozzle_mm=0.6),
+    }}))
+    assert bambu_measurements.suggest_clearance(0.2, "a1_mini", "petg-hf", 0.4, history)["suggested_mm"] == 0.25
+    ledger = tmp_path / "measurements.json"
+    bambu_measurements.record_measurement(ledger, "clearance", 0.2, "coupon", provisional=True)
+    bambu_measurements.confirm_measurement(ledger, "clearance", 0.3, "a1_mini", "PETG HF", 0.4, history)
+    bambu_context.main(["register", "--alias", "desk", "--printer", "a1_mini", "--nozzle", "0.4"])
+    fits = bambu_context.snapshot(target="desk", material="petg-hf")["fits"]["entries"]
+    assert [fit["confirmed_mm"] for fit in fits] == [0.3]
+    assert len(json.loads(history.read_text())["entries"]) == 2
+    assert bambu_measurements.suggest_clearance(0.2, "a1_mini", "petg-hf", 0.6, history)["suggested_mm"] == 0.25
+
+
 @pytest.mark.parametrize("candidate,label,other", [
     ("pla", "PLA", "PETG"), ("petg-hf", "PETG HF", "PETG"), ("pla-matte", "PLA Matte", "PLA"),
 ], indirect=["candidate"])
