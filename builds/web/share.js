@@ -119,7 +119,7 @@ async function load(project, rid = null, background = false) {
   $('head').hidden = record.pinned || !rid
   $('assets').textContent = 'Assets: ' + (Object.keys(record.assets).join(', ') || 'none')
   $('design').value = pretty(record.design)
-  $('design').readOnly = !can('edit') || record.read_only || !current.following
+  $('design').readOnly = !can('edit') || record.read_only || record.typed_edits || !current.following
   $('fork').hidden = !can('fork')
   $('export').hidden = !can('export')
   $('sharing').hidden = !can('share')
@@ -134,22 +134,27 @@ async function load(project, rid = null, background = false) {
     return row
   }))
   draft(false)
-  status($('design').readOnly ? 'Read only. Changes require edit access and a supported generator.' : 'Up to date.')
+  status(record.typed_edits ? 'Native design. Use validated edits, not raw JSON.' :
+    $('design').readOnly ? 'Read only. Changes require edit access and a supported generator.' : 'Up to date.')
 }
 
 async function refresh(preferred) {
   const projects = await api('/projects')
-  const pid = preferred || current?.project_id || projects[0]
+  const link = new URLSearchParams(location.hash.slice(1))
+  const linked = !current && !preferred && link.get('project')
+  const pid = preferred || current?.project_id || linked || projects[0]
   options('projects', projects, pid)
   if (dirty) {
     const latest = await api(path())
     status(latest.revision_id === current.revision_id ? 'Draft retained.' : 'Newer revision available. Save to compare.')
   } else if (pid && projects.includes(pid)) {
-    await load(pid)
+    const revision = linked ? link.get('revision') : null
+    if (revision && !/^[a-f0-9]{64}$/.test(revision)) throw Error('Invalid revision link.')
+    await load(pid, revision)
   } else {
     $('document').hidden = true
     current = null
-    status('Select a project or publish a reviewed file.')
+    status(linked ? 'Linked project unavailable. Check your access.' : 'Select a project or publish a reviewed file.')
   }
 }
 
