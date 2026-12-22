@@ -458,7 +458,7 @@ def _review(path, stl_unit, expectations, parent_id, home):
     digest = _digest(raw)
     assets = {digest + suffix: raw}
     instances, palette, scale = _read_geometry(raw, path, stl_unit, assets)
-    if (parent and parent["source"]["sha256"] == digest and parent["scale"] == scale
+    if (parent and not parent.get("preparation_id") and parent["source"]["sha256"] == digest and parent["scale"] == scale
             and parent["expectations"] == expectations):
         return parent, {}
     counts = Counter(i["name"] for i in instances)
@@ -495,6 +495,11 @@ def import_model(path, *, stl_unit=None, expectations=None, parent_id=None, home
     candidate_id = manifest["candidate_id"]
     if reviewed_id is not None and candidate_id != reviewed_id:
         raise ValueError("candidate changed since review; inspect again")
+    return _save_candidate(manifest, assets, home)
+
+
+def _save_candidate(manifest, assets, home):
+    candidate_id = manifest["candidate_id"]
     store = _store(home)
     store.mkdir(parents=True, exist_ok=True)
     target = store / candidate_id

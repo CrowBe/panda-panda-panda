@@ -3008,7 +3008,7 @@ def _point_in_mesh(
     dx, dy, dz = 0.9238795325, 0.3431227191, 0.1715613595
     hits = 0
     for a, b, c in faces:
-        t = _ray_hits_triangle(pt, (dx, dy, dz), verts[a], verts[b], verts[c])
+        t = _ray_hits_triangle(*pt, dx, dy, dz, verts[a], verts[b], verts[c])
         if t is not None and t > 1e-6:
             hits += 1
     return (hits % 2) == 1
@@ -3265,8 +3265,9 @@ def assemble_check(
     hardware: Optional[Sequence[str]] = None,
     render_png: bool = True,
     max_tri_pair_tests: int = 250000,
+    additional_plates: Sequence[Path] = (),
 ) -> Dict[str, Any]:
-    """Load component-local meshes from a .3mf, apply assembly poses, verify collisions/occlusions/height, and render."""
+    """Check local meshes, numbering build indices consecutively across the supplied plates."""
     if not input_path.is_file():
         raise FileNotFoundError(f"Input CAD/3MF file not found: {input_path}")
     if not poses_path.is_file():
@@ -3281,6 +3282,14 @@ def assemble_check(
 
     # Strip build-plate <item transform=...> offsets while keeping component-local geometry intact
     scene = _load_scene(input_path, apply_build_transform=False)
+    for plate in additional_plates:
+        extra = _load_scene(plate, apply_build_transform=False)
+        if extra["palette"] != scene["palette"]:
+            raise ValueError("Assembly plates need a shared palette")
+        scene["unresolved_refs"].extend(extra["unresolved_refs"])
+        for obj in extra["objects"]:
+            obj["build_index"] = len(scene["objects"])
+            scene["objects"].append(obj)
     if scene.get("unresolved_refs"):
         raise ValueError("Unresolved 3MF references: " + "; ".join(scene["unresolved_refs"]))
 
@@ -3587,6 +3596,8 @@ def assemble_check(
         "png_path": png_path_str,
         "render_note": render_note,
     }
+    if additional_plates:
+        receipt["plate_sha256"] = [receipt["input_sha256"], *(sha256_file(p) for p in additional_plates)]
     target_receipt = receipt_path or input_path.with_name("assembly-check-receipt.json")
     target_receipt.parent.mkdir(parents=True, exist_ok=True)
     target_receipt.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
