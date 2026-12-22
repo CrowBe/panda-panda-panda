@@ -36,7 +36,7 @@ from shapely.geometry import Polygon
 import trimesh
 
 from . import fastener_hole, gridfinity_bin, magnet_pocket, mx_switch_cutout, render_text_solid
-from .exporters import manifold_to_trimesh
+from .exporters import mesh_to_trimesh
 from .exchange import import_reference
 
 GENERATOR = 'panda@1+' + '+'.join(version(k) for k in ('build123d', 'nanocct', 'manifold3d', 'trimesh'))
@@ -445,8 +445,8 @@ def _make_part(part, mm, sources, assets):
         mesh = trimesh.Trimesh(vertices, faces, process=False)
         mesh.merge_vertices()
     else:
-        mesh = manifold_to_trimesh(shape)
         runs = shape.to_mesh()
+        mesh = mesh_to_trimesh(runs)
         for source, count in zip(runs.run_original_id, np.diff(runs.run_index) // 3):
             labels.extend([owners[source]] * int(count))
     if not mesh.is_volume or len(labels) != len(mesh.faces):

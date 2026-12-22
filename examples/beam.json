@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "unit": "mm",
+  "dimensions": {"length": 100, "width": 10, "thickness": 5},
+  "parts": {
+    "bar": {
+      "kernel": "manifold3d", "color": "#47756D",
+      "features": [
+        {"id": "stock", "op": "extrude", "profile": {"type": "rect", "width": "length", "depth": "width"}, "height": "thickness"}
+      ]
+    }
+  },
+  "instances": {"beam": {"part": "bar"}}
+}

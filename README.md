@@ -4,6 +4,8 @@ Turn Claude Code or Codex into your personal 3D printing assistant for Bambu Lab
 
 **Using Claude 3D Builds?** [Share a workshop brief](docs/context.md) before designing, then [check a downloaded STL or 3MF locally](docs/claude-3d-builds.md). This is a file handoff, not a connection to Claude's private projects. The original retro TV dock example demonstrates preparation only. A real Claude export, Studio round trip and physical fit are still unverified.
 
+**Want to keep editing when you switch assistants?** [Try Panda Builds](docs/builds.md) in your browser. Change the pin on a hinged organizer, check the lid's travel and take your editable Panda project offline. Use reviewed text with Claude, ChatGPT or Gemini, or configure the optional [MCP tools and connectors](docs/connectors.md). Local protocol tests don't establish live host support or directory approval.
+
 You describe what you want to make - a custom clicker plaque of your dog, a Gridfinity drawer organizer, a multi-color toy with embedded magnets, or a photo turned into a textured filament painting - and Panda Panda Panda handles the whole loop from idea to physical object:
 
 - Checks what filament colors are actually loaded in your AMS (and what is sitting on your shelf)
@@ -65,9 +67,9 @@ cd panda-panda-panda
 ./install.sh
 ```
 
-`install.sh` copies the pure-stdlib scripts, `cad_lib/`, and official Bambu Studio printer templates into `~/.panda-panda-panda/` and installs the `panda-panda-panda` agent skill for Claude Code (`~/.claude/skills/panda-panda-panda`) and Codex (`~/.codex/skills/panda-panda-panda`, if present).
+`install.sh` copies the scripts, `cad_lib/`, Builds editor, native examples, requirements files and official Bambu Studio printer templates into `~/.panda-panda-panda/` (or `PPP_HOME`). It installs the `panda-panda-panda` agent skill for Claude Code (`~/.claude/skills/panda-panda-panda`) and Codex (`~/.codex/skills/panda-panda-panda`, if present).
 
-All core scripts under `scripts/` run on Python 3.9+ standard library with zero pip dependencies.
+The core scripts use the Python 3.9+ standard library. The installer doesn't install the [optional Python 3.12 editor, service or solver dependencies](docs/builds.md#run-the-local-editor) or start a service.
 
 ### 2. Tell it which Bambu printer you have and check your setup
 
@@ -569,6 +571,7 @@ python3 scripts/bambu_guide.py render-webgl \
 
 ## Starter examples
 
+- [examples/hinged.json](examples/hinged.json): [Edit a removable compartment with a hinged lid](docs/builds.md), compare revisions and export a four-color model. The [slider](docs/motion.md), [beam](docs/stress.md) and [flat-stock shelf](examples/shelf.json) demonstrate different tools.
 - [examples/retro_tv_dock.py](examples/retro_tv_dock.py): Generate two original 3MF snapshots, catch a missing dial and prepare a corrected dock with a puck recess, cable channel and attended insert. [Run the example](docs/claude-3d-builds.md).
 - [examples/hueforge_oil_painting_starter.py](examples/hueforge_oil_painting_starter.py): Turn any image into a `0.08 mm` 4-slab HueForge ("oil painting") relief tile with Beer-Lambert optical preview, watertight `.npz` meshes, and a ready-to-pack `.3mf` manifest.
 - [examples/mx_clicker_plaque_starter.py](examples/mx_clicker_plaque_starter.py): Parametric Cherry/OUTEMU MX mechanical switch clicker wall plaque frame (`140 x 176 mm`, `14.10 x 14.10 mm` snap socket, top keyhole hanger, 4 Command-strip corner recesses, raised banner text, and matching sculpted MX keycap).
@@ -591,11 +594,16 @@ panda-panda-panda/
 │   └── hardware/                               # Part-to-result visuals for hardware drawer add-ons (magnets, NFC, 608, LED, motors/springs)
 ├── install.sh                                  # Installs scripts, cad_lib, template, and agent skill
 ├── requirements-cad.txt                        # Optional Python 3D CAD authoring deps
+├── requirements-builds.txt                     # Optional native CAD editor and patterns
+├── requirements-analysis.txt                   # Builds plus motion and stress solvers
+├── requirements-service.txt                    # Shared projects and MCP transport
+├── builds/                                     # Local editor, web UI, service and analysis
 ├── data/
 │   ├── bambu_{p2s,x1c,x1e,p1s,p1p,a1,a1_mini,h2s,h2d,h2d_pro,h2c}_project_settings_template.json
 │   └── bambu_h2c_{0.2,0.6,0.8}_project_settings_template.json
 ├── scripts/                                    # Pure Python 3.9+ stdlib (zero pip deps)
 │   ├── bambu_context.py                        # Local printer selection, private inspection and reviewed briefs
+│   ├── bambu_projects.py                       # Revision history and portable project bundles
 │   ├── bambu_import.py                         # STL/3MF inspection, expected parts and revisions
 │   ├── bambu_prepare.py                        # Corrections, assembly checks and packed plates
 │   ├── bambu_release.py                        # Slice evidence, local review and operator handoff
@@ -634,10 +642,13 @@ panda-panda-panda/
 │           ├── troubleshooting.md
 │           └── workflow.md
 ├── examples/
+│   ├── organizer.json, hinged.json, shelf.json, beam.json
 │   ├── retro_tv_dock.py
 │   ├── hueforge_oil_painting_starter.py
 │   └── mx_clicker_plaque_starter.py
 └── tests/
+    ├── browser/                                # Playwright journeys
+    ├── test_builds_*.py                        # Optional editor, tools and engineering checks
     ├── test_a1_printer.py
     ├── test_bambu_hardware.py
     ├── test_bambu_hms.py
@@ -659,6 +670,8 @@ python3 -m pytest -v
 ```
 
 All core script tests run offline using pure Python stdlib fixtures (no printer or Bambu Studio installation required). The `cad_lib/` test suite runs automatically when `manifold3d` and the optional CAD libraries from `requirements-cad.txt` are installed.
+
+See [Builds verification](docs/builds.md#reproduce-the-local-checks) for the optional solver, authenticated project and browser tests. They use disposable data and don't require a live account.
 
 To check the printer templates against a real Bambu Studio, `tools/check_with_bambu_studio.py` packs a set of test plates (all 11 printers, every H2C nozzle size, Vortek racks, several AMS units) and slices each one through `bambu_slice_gate.py`:
 

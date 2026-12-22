@@ -22,7 +22,10 @@ import bambu_printers  # noqa: E402
 
 
 def manifold_to_trimesh(solid: m3d.Manifold) -> trimesh.Trimesh:
-    mesh = solid.to_mesh()
+    return mesh_to_trimesh(solid.to_mesh())
+
+
+def mesh_to_trimesh(mesh: m3d.Mesh) -> trimesh.Trimesh:
     verts = np.asarray(mesh.vert_properties[:, :3], dtype=np.float64)
     faces = np.asarray(mesh.tri_verts, dtype=np.int64)
     return trimesh.Trimesh(vertices=verts, faces=faces, process=False)
