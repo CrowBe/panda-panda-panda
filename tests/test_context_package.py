@@ -90,6 +90,19 @@ def test_attachment_uses_reviewed_mini_brief(checker, tmp_path):
     assert json.loads(manual.stdout)["verdict"] == "PASS"
 
 
+@pytest.mark.parametrize("name,key", [("PETG HF", "petg-hf"), ("PLA Basic", "pla"), ("PLA Matte", "pla-matte")])
+def test_attachment_matches_catalog_material_without_losing_variant(checker, tmp_path, name, key):
+    brief = subprocess.check_output([sys.executable, ROOT / "scripts/bambu_context.py", "brief",
+                                     "--target", "mini", "--material", name, "--json"])
+    assert json.loads(brief)["material"] == name
+    (tmp_path / "brief.json").write_bytes(brief)
+    args = ["--printer", "a1_mini", "--brief", "brief.json", "--confirm-mm", "--input", "part.stl"]
+    result = checker(*args, "--material", key)
+    assert result.returncode == 1, result.stderr
+    assert json.loads(result.stdout)["material"] == key
+    assert checker(*args, "--material", "pla-silk").returncode == 2
+
+
 def test_attachment_requires_current_target_and_confirmed_scale(checker, tmp_path):
     mini = ["--printer", "a1_mini", "--brief", "brief.json"]
     for args, reason in [

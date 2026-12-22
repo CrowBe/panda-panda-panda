@@ -91,6 +91,20 @@ def test_matching_aliases_not_models_and_conflicting_observations(workshop, tmp_
     assert conflict["status"]["print_error_decoded"]["code"] == "0700-8006"
 
 
+def test_brief_counts_only_unloaded_backups_on_shelf(workshop, tmp_path, capsys):
+    desk = workshop("register", "--alias", "desk", "--printer", "a1_mini")["printer"]
+    assert bambu_spools.main(["add", "--code", "10301", "--qty", "3"]) == 0
+    assert bambu_spools.main(["pin-slot", "--slot", "A1", "--id", "10301", "--printer-id", desk["printer_id"]]) == 0
+    capsys.readouterr()
+    status = tmp_path / "status.json"
+    status.write_text(json.dumps({"printer": {"model": "N1"}, "captured_at": "2025-01-01T00:00:00Z",
+                                  "ams_slots": [{"present": True, "label": "A1", "remain_grams": 124}]}))
+    loaded, shelf = workshop("brief", "--json", "--target", "desk", "--status-file", str(status),
+                             "--include", "filament")["filament"]
+    assert (loaded["location"], loaded["qty"]) == ("loaded", 1)
+    assert (shelf["location"], shelf["qty"], shelf["grams"], shelf["observed"]) == ("shelf", 2, None, None)
+
+
 def test_saved_read_distinguishes_reported_and_verified_filament(workshop, tmp_path):
     workshop("register", "--alias", "desk", "--printer", "a1_mini")
     status = tmp_path / "status.json"

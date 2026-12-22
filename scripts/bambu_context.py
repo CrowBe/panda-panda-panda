@@ -271,7 +271,12 @@ def _palette(stock: dict, today: str) -> List[dict]:
     # Report each seated spool once, including slots absent from the ledger.
     for item in stock["loaded_slots"] + stock["spools"]:
         if item.get("loaded_in_slots"):
-            continue
+            remaining = (item["qty"] or 0) - len(item["loaded_in_slots"])
+            if remaining <= 0:
+                continue
+            # The bay's weight and timestamp say nothing about unopened backups.
+            item = dict(item, location="shelf", qty=remaining, remain_grams=None,
+                        remain_source=None, remain_observed_at=None)
         loaded = "loaded_in_slots" not in item
         observed = _date(item.get("observed_at" if loaded else "remain_observed_at"))
         source = item["source"] if loaded else "inventory"

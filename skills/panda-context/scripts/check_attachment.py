@@ -11,6 +11,11 @@ import bambu_cad_preview
 import bambu_printers
 
 
+def material_key(name):
+    key = "-".join(str(name).lower().split())
+    return {"pla-basic": "pla", "support-for-pla": "support-pla", "tpu-for-ams": "tpu-ams"}.get(key, key)
+
+
 def matches_brief(path, printer, material):
     data = json.loads(path.read_text(encoding="utf-8"))
     target = data["target"]
@@ -20,7 +25,7 @@ def matches_brief(path, printer, material):
         and target["name"] == printer.name
         and target["bed_mm"] == list(printer.bed_mm)
         and target["requested_nozzle_mm"] in (None, printer.nozzle_mm)
-        and data["material"] in (None, material.upper())
+        and (data["material"] is None or material_key(data["material"]) == material)
     )
 
 
@@ -31,7 +36,7 @@ def main() -> int:
                         help="Only after the maker confirms one STL unit equals one millimetre")
     parser.add_argument("--printer", required=True, choices=sorted(bambu_printers.PRINTERS))
     parser.add_argument("--nozzle", required=True, type=float, help="Confirmed nozzle diameter in mm")
-    parser.add_argument("--material", required=True, type=str.lower, choices=sorted(bambu_cad_preview.MATERIAL_SHRINK_FACTOR))
+    parser.add_argument("--material", required=True, type=material_key, choices=sorted(bambu_cad_preview.MATERIAL_SHRINK_FACTOR))
     parser.add_argument("--brief", type=Path, help="Cross-check a reviewed Panda brief.json when supplied")
     args = parser.parse_args()
     try:
