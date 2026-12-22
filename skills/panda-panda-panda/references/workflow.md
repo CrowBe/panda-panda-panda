@@ -1,6 +1,18 @@
 # Panda Panda Panda Workflow Playbook
 
-Execute the section matching the requested canonical verb. Resolve `SCRIPTS_ROOT` and `PPP_RUN_DIR` via `references/host-adapter.md` first.
+Execute the section matching the requested verb. Resolve `SCRIPTS_ROOT` and, for generated artifacts, `PPP_RUN_DIR` via `references/host-adapter.md` first.
+
+## `brief` — Start a concept or build
+
+Use the dated brief the maker supplied for this request, or ask for the registered alias and which facts to include before running a preview. If the alias is not registered, offer `bambu_context.py register --alias NAME --printer MODEL` with an optional `--nozzle` only on request. Keep registration output and `inspect` local; they contain private identifiers.
+
+```bash
+python3 "$SCRIPTS_ROOT/bambu_context.py" brief --target "$ALIAS" --project assembly --include filament hardware
+```
+
+- Adjust `--project` to `part`, `assembly` or `relief`. Omit `--include` for printer constraints only. Add `history` with `--material` for recognized fixes and matching fits. Use `--measurements FILE` or `--status-file FILE` only for files the maker selects. `--live` instead of a status file contacts the printer and requires an explicit request.
+- Show the preview before design. Resolve missing fit dimensions, stale stock and mismatched printers with the maker. Treat ordered parts as unavailable and unreported facts as unknown. Never inherit facts or approvals from a previous chat.
+- For handoff, offer the reviewed Markdown to copy. To save, have the maker run the same command locally with `--save NEW_DIR` and choose `save`, `copy`, `refresh` or `cancel`. Refresh after swaps. Share only the reviewed brief, never raw ledgers or status. Shared copies cannot be recalled.
 
 ## 1. `doctor` — Environment and dependency check
 
@@ -33,18 +45,13 @@ Slots are numbered across every AMS unit (`A1`-`A4` = 1-4, `B1`-`B4` = 5-8). On 
 
 ## 3. `concept` — Filament-honest design visualization
 
-1. Run `status` first (`> "$PPP_RUN_DIR/status.json"`) so you have the exact live hex palette from `ams_slots`, and check your full owned spool shelf (loaded + off-printer closet spools) via:
-   ```bash
-   python3 "$SCRIPTS_ROOT/bambu_spools.py" palette --ams-status "$PPP_RUN_DIR/status.json"
-   ```
-   Optionally sync newly loaded spools into your local shelf inventory with `bambu_spools.py sync-ams --ams-status "$PPP_RUN_DIR/status.json"`.
-2. Check the user's local hardware drawer (`python3 "$SCRIPTS_ROOT/bambu_hardware.py" suggest --topic "<theme>"`) so you can proactively propose interactive upgrades (magnets, NFC tags, 608 bearings, LED pucks, MX clickers, bobble springs, pull-back motors, wind-up walkers) using parts they already own.
-3. Read `references/design-and-cad-rules.md`.
-4. Generate 2-3 visual options restricted strictly to hex colors the user actually owns (loaded AMS slots first, plus optional 1-2 spool-swap options from `shelf_spools` accompanied by an explicit swap plan from `bambu_spools.py plan-swaps --ams-status "$PPP_RUN_DIR/status.json" --colors "<c1>,<c2>,<c3>,<c4>"`). Never silently use colors missing from both the AMS and shelf without flagging them.
+1. Follow `brief` above. Suggest interactive upgrades only from confirmed on-hand parts.
+2. Read `references/design-and-cad-rules.md` for the relevant geometry. Use the approved palette instead of requesting more data.
+3. Generate 2-3 options using confirmed hex colors. Identify shelf swaps. With a current authorized status file, show exact swaps using `bambu_spools.py plan-swaps --ams-status "$PPP_RUN_DIR/status.json" --colors "<c1>,<c2>,<c3>,<c4>"`.
 
 ## 4. `build` — HueForge oil painting or CAD/mesh authoring
 
-1. Read `references/design-and-cad-rules.md`.
+1. Follow `brief` above and read `references/design-and-cad-rules.md`. For assemblies, confirm part counts, common reference faces, joint travel and tool access. Keep hardware cutouts at real size, check each piece with protrusions and brims, then verify collisions and dry-fit order in the assembled pose.
 2. For mating parts, use `bambu_hardware.py cad-spec --id <part_id>` for starting dimensions and local overrides. Check actual dimensions with calipers, especially when `measure_before_print` is true. Record them in `measurements.json` via `bambu_measurements.py record` and check prior clearances with `bambu_measurements.py suggest`. Test an unverified fit with a 5-step coupon before printing a large housing.
    ```bash
    python3 "$SCRIPTS_ROOT/bambu_fit_test.py" --kind bore --nominal-mm 6.0 --start-clearance 0.2 --output "$PPP_RUN_DIR/fit_coupon.stl"

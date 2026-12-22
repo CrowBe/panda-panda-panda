@@ -148,3 +148,101 @@ def test_project_measurements_and_calibration_scope(workshop, tmp_path):
         other = workshop(*args, "--target", target, "--material", material)
         assert other["fits"]["entries"] == []
         assert not other["measurements"]["measurements"]["clearance"]["applicable"]
+
+
+def test_review_mini_brief_and_refresh(workshop, tmp_path, capsys, monkeypatch):
+    alias = "private.local"
+    machine = workshop("register", "--alias", alias, "--printer", "a1_mini", "--nozzle", "0.4")["printer"]
+    status = tmp_path / "private-status.json"
+
+    def load(color):
+        status.write_text(json.dumps({
+            "printer": {"model": "N1", "serial": "private-serial"}, "observed_at": "2025-01-01T00:00:00Z",
+            "ams_slots": [{"present": True, "type": "PLA", "hex": color, "rfid_verified": True,
+                           "rfid_uuid": "ABCDEF1234567890", "label": "private-bay", "remain_grams": 124}],
+            "error_details": {"message": "private-error"},
+        }))
+
+    load("#FF9016")
+    (tmp_path / "spool_inventory.json").write_text(json.dumps({"spools": [
+        {"id": f"private-{n}", "hex": "#FFFDD0", "material": "PLA", "name": "private-name", "qty": 1}
+        for n in range(2)
+    ]}))
+    (tmp_path / "hardware_inventory.json").write_text(json.dumps({"parts": [
+        {"id": "magnets_6x3", "status": "ordered", "qty": 4, "notes": "private-note",
+         "order": "private-order", "cad_spec": {"height_mm": {"error": "private-error"}}},
+    ]}))
+    export = tmp_path / "kit"
+    args = ["brief", "--target", alias, "--status-file", str(status), "--project", "assembly",
+            "--include", "filament", "hardware", "--save", str(export)]
+    monkeypatch.setattr("builtins.input", lambda: "cancel")
+    assert bambu_context.main(args) == 0 and not export.exists()
+    assert not capsys.readouterr().out
+    monkeypatch.setattr("builtins.input", lambda: "save")
+    assert bambu_context.main(args) == 0
+    md = (export / "brief.md").read_text()
+    raw = (export / "brief.json").read_text()
+    data = json.loads(raw)
+    assert md in capsys.readouterr().err
+    assert data["schema_version"] == 1 and data["generated_at"] in md
+    assert data["target"]["bed_mm"] == [180, 180, 180] and "180 × 180 × 180" in md
+    loaded, first, second = data["filament"]
+    assert loaded["location"] == "loaded" and loaded["material"] == "PLA" and loaded["age"] == "stale"
+    assert first["location"] == second["location"] == "shelf" and first["id"] != second["id"]
+    assert data["hardware"][0]["status"] == "ordered"
+    for fact in ("loaded", "Orange", "#FF9016", "124", "stale", "shelf", "Cream", "#FFFDD0", first["id"],
+                 second["id"], "ordered", "magnet", "diameter", "thickness", "dry-fit", "cannot be recalled"):
+        assert fact.lower() in md.lower()
+    for secret in ("private", machine["printer_id"], "ABCDEF1234567890", str(tmp_path), "template.json"):
+        assert secret not in raw + md
+
+    def swap_then_copy():
+        if "#FF9016" in status.read_text():
+            load("#101010")
+            return "refresh"
+        return "copy"
+
+    monkeypatch.setattr("builtins.input", swap_then_copy)
+    assert bambu_context.main(args) == 0
+    refreshed = capsys.readouterr().out
+    assert "#101010" in refreshed and "#FF9016" not in refreshed
+    assert (export / "brief.md").read_text() == md and (export / "brief.json").read_text() == raw
+
+
+def test_brief_only_shares_selected_and_recognized_facts(workshop, tmp_path):
+    workshop("register", "--alias", "desk", "--printer", "a1_mini", "--nozzle", "0.4")
+    workshop("select", "--alias", "desk")
+    path = tmp_path / "private.json"
+    bambu_measurements.record_measurement(path, "magnet_clearance", 0.2, "private-note", provisional=True)
+    bambu_measurements.confirm_measurement(path, "magnet_clearance", 0.23, "a1_mini", "PLA", 0.4,
+                                           tmp_path / "data" / "tolerance_history.json")
+    bambu_measurements.record_measurement(path, "puck_diameter", 43.1, "private-note")
+    bambu_measurements.record_measurement(path, "private-measurement", 99, "calipers")
+    (tmp_path / "print_log.json").write_text(json.dumps({"entries": [
+        {"printer": "a1_mini", "materials": ["PLA"], "fix_applied": "5mm outer brim", "notes": "private"},
+        {"printer": "a1_mini", "materials": ["PLA"], "fix_applied": "private-fix"},
+    ]}))
+    args = ["brief", "--json", "--material", "PLA"]
+    preview = workshop(*args)
+    assert not {"filament", "hardware", "measurements", "fits", "fixes"}.intersection(preview)
+    selected = workshop(*args, "--include", "history", "--measurements", str(path))
+    assert selected["fits"][0]["confirmed_mm"] == 0.23
+    assert any(m["value_mm"] == 43.1 for m in selected["measurements"])
+    assert "brim" in str(selected["fixes"]) and "private" not in str(selected)
+    assert "dry-fit" not in str(selected)
+
+
+def test_brief_never_echoes_errors_or_unknown_materials(workshop, tmp_path, capsys):
+    workshop("register", "--alias", "desk", "--printer", "a1_mini")
+    (tmp_path / "spool_inventory.json").write_text(json.dumps({"spools": [
+        {"id": "custom", "hex": "#345678", "material": "private.local", "remain_source": "private-note"},
+    ]}))
+    args = ["brief", "--target", "desk", "--include", "filament", "--status-file", str(tmp_path / "private.json")]
+    result = workshop(*args, "--json")
+    assert result["filament"][0]["material"] is None
+    assert "private" not in str(result) and "unavailable" in str(result)
+    assert bambu_context.main(args) == 0
+    assert "private" not in capsys.readouterr().out
+    assert bambu_context.main(["brief", "--target", "private.local"]) == 2
+    output = capsys.readouterr()
+    assert "private" not in output.err + output.out
