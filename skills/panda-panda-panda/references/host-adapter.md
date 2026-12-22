@@ -29,22 +29,16 @@ mkdir -p "$PPP_RUN_DIR"
 printf 'SCRIPTS_ROOT=%s\nPPP_RUN_DIR=%s\n' "$SCRIPTS_ROOT" "$PPP_RUN_DIR"
 ```
 
-## Single-instance stealth Bambu Studio protocol (macOS)
+## Manual Bambu Studio handoff (Claude Code and Codex)
 
-Bambu Studio does not steal the user's screen or multiply Dock icons when operated with these rules:
+Give the operator the selected plate's local paths. Studio can re-slice without proving which bytes reached the printer. No automated Send adapter is supported. Leave the GUI and per-job approval to the operator, including when desktop control is available.
 
-1. Never spawn duplicate instances with `open -n`. Always open a `.3mf` into the existing background instance using `open -g -a BambuStudio "<path-to-file.3mf>"`.
-2. Before automating Bambu Studio, check running instances with `pgrep -fl BambuStudio`. If more than one instance is open and idle, confirm with the user before quitting extras (never kill an active printing/uploading instance without permission).
-3. Drive Bambu Studio strictly through `cua-driver` in background mode (`delivery_mode: "background"`) — never use foreground screen-stealing computer-use or focus-grabbing click tools.
-4. Bambu Studio's custom toolbar/dialog controls often omit standard macOS AX tree buttons. Never hardcode monitor-specific pixel coordinates:
-   - Capture the window screenshot with `cua-driver` (`get_window_state` with `include_screenshot: true`).
-   - Inspect the PNG visually and measure button centers dynamically in that screenshot's exact coordinate frame before clicking `Slice plate`, `Print plate`, and `Send`.
-   - Confirm the target printer name and exact 1-to-1 AMS slot mapping in the Send dialog screenshot before clicking `Send`. On an H2D or H2C also confirm each filament row shows the nozzle (left/right) the plate was packed for.
-5. **Background Device-tab AMS assignment for missed-RFID / non-Bambu spools:**
-   - If `bambu_preflight.py status` reports `present: true` with `needs_manual_assignment: true` (or the Send dialog hides A3/A4 and maps a color onto another slot), widen the Bambu Studio window via `set_window_frame` (e.g. `1580 x 900`) so all 4 AMS slots (`A1-A4`) render cleanly without horizontal scrolling.
-   - Open the `Device` tab, click the `?` / pencil Edit icon on the unassigned slot, select `System presets -> Bambu Lab -> Bambu PLA Basic` (or matching material), pick the matching color swatch, and click `Confirm`.
-   - Re-open `Print plate` and verify exact 1-to-1 slot mapping in the Send dialog screenshot before clicking `Send`.
-6. Never click `Send` without first verifying a clear build plate on a live camera frame (or explicit user confirmation if the camera is unavailable). Always check the `Device` tab camera autonomously in background mode before asking the user: if the stream panel shows a stale `Non-live image` placeholder, click the Play icon inside the camera frame via `cua-driver`, wait ~4 seconds, capture a fresh screenshot, and verify BOTH the active `Live` indicator and a visually empty build plate before sending. If the stream fails to connect or shows a print/obstruction still on the bed, stop and report the exact screenshot state to the user.
+Give these checks to the operator:
+
+1. Open the selected `sliced` archive in Studio. Compare the preview with the CAD image, count the parts and check the insert layers. If Studio needs the `packed` project instead, save the final sliced plate separately. A re-slice needs fresh review, including warnings, settings, pauses, quantities and filament use.
+2. Immediately before Send, confirm the exact device, installed nozzle diameter and each filament's physical slot, color, material and nozzle side. Verify remaining grams cover each `buffered_g` (15% margin). For an unassigned spool, identify it physically and set the correct material and color in Device. After a swap or mapping change, refresh preparation and review.
+3. Check `IDLE` or `FINISH`, zero print error, no active alerts and a clear bed in person or on a fresh live camera frame. A cached frame or saved status is insufficient. Stop on any unknown or mismatch.
+4. Approve only this job in Studio and stay for attended pauses. Save the job ID and final sliced file. If the result is uncertain, check the printer before any retry. A running job with a matching name does not prove identity.
 
 ## Inline T3 HTML guide display contract
 

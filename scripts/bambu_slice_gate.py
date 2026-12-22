@@ -567,14 +567,11 @@ def verify_assembly_receipt(
         blockers.append("Assembly check receipt is missing poses_sha256.")
     else:
         poses_path_raw = data.get("poses_path")
-        if poses_path_raw:
-            poses_p = Path(poses_path_raw)
-            if poses_p.is_file():
-                actual_poses_sha = sha256_file(poses_p)
-                if actual_poses_sha != poses_sha:
-                    blockers.append(
-                        "Assembly check receipt poses_sha256 mismatch (stale receipt after poses JSON edit)."
-                    )
+        poses_p = candidate.parent / (poses_path_raw or "")
+        if not poses_p.is_file():
+            blockers.append("Missing assembly poses file; rerun assemble-check.")
+        elif sha256_file(poses_p) != poses_sha:
+            blockers.append("Assembly check receipt poses_sha256 mismatch (stale receipt after poses JSON edit).")
 
     info["verified"] = len(blockers) == 0
     info["verdict"] = verdict
@@ -834,7 +831,9 @@ def run_slice_gate(
             if stale.exists() and stale.resolve() != input_resolved:
                 stale.unlink()
 
-    if mock_result_json is not None:
+    if blockers and mock_result_json is None:
+        result_json_path = output_dir / "result.json"
+    elif mock_result_json is not None:
         result_json_path = mock_result_json
         cli_command = [
             str(bambu_studio_bin or DEFAULT_BAMBU_STUDIO_BIN),
@@ -1059,6 +1058,7 @@ def run_slice_gate(
         "plate_preview_png": str(plate_preview.resolve()) if plate_preview else None,
         "cli_command": cli_command,
         "cli_returncode": cli_returncode,
+        "slice_source": "mock" if mock_result_json is not None else "studio" if slice_started_at else "not_run",
         "cad_receipt": rcpt_info,
         "assembly_receipt": asm_info,
         "payload_budget": payload_budget,

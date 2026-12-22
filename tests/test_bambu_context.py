@@ -131,7 +131,9 @@ def test_saved_read_distinguishes_reported_and_verified_filament(workshop, tmp_p
     assert manual["resolution_source"] == "unverified_manual" and manual["confidence"] == "confirm"
     assert not snapshot["spools"]["spools"] and not (tmp_path / "spool_inventory.json").exists()
     assert snapshot["drying"][0]["enclosed_bed_drying_supported"] is False
-    status.write_text(json.dumps({"printer": {"profile": "a1_mini"}, "ams_slots": [verified]}))
+    observation = json.loads(status.read_text())
+    observation["printer"] = {"profile": "a1_mini"}
+    status.write_text(json.dumps(observation))
     unknown = workshop("inspect", "--target", "desk", "--status-file", str(status))
     assert unknown["status"]["observed_printer"] is None and unknown["reconciliation_required"]
     assert not unknown["spools"]["loaded_slots"]
