@@ -120,13 +120,14 @@ def _filament(printer_id: Optional[str], status: Dict[str, Any]) -> Dict[str, An
         spools, bays, status, allow_manual_match=False,
     )
     unknown = bambu_spools.unknown_location_ids(data, spools)
+    unknown_ids = set(unknown)
     for spool, raw in zip(spools, data["spools"]):
         if spool["status"] == "ordered" or spool["level"] == "empty":
             spool["location"] = spool["level"]
         elif spool["loaded_in_slots"]:
             spool["location"] = "loaded"
         else:
-            spool["location"] = "unknown" if spool["id"] in unknown else "shelf"
+            spool["location"] = "unknown" if spool["id"] in unknown_ids else "shelf"
         spool["sources"] = {
             field: "inventory" if field in raw else "catalog" if spool["catalog_id"] else "unknown"
             for field in ("material", "hex", "name")
@@ -393,11 +394,15 @@ def _markdown(data: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _snapshot_from_args(args: argparse.Namespace) -> dict:
+    return snapshot(target=args.target, material=args.material, measurements=args.measurements,
+                    live=args.live, host=args.host, status_file=args.status_file)
+
+
 def _review(args: argparse.Namespace) -> int:
     while True:
         try:
-            reading = snapshot(target=args.target, material=args.material, measurements=args.measurements,
-                               live=args.live, host=args.host, status_file=args.status_file)
+            reading = _snapshot_from_args(args)
             if not reading["target"]:
                 print("Register a printer and choose it with --target or select.", file=sys.stderr)
                 return 2
@@ -467,8 +472,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _review(args)
     try:
         if args.command == "inspect":
-            result = snapshot(target=args.target, material=args.material, measurements=args.measurements,
-                              live=args.live, host=args.host, status_file=args.status_file)
+            result = _snapshot_from_args(args)
         else:
             result = _save_preference(args)
         print(json.dumps(result, indent=2))
