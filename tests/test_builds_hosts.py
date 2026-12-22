@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+import time
 from urllib.parse import urlsplit
 
 import pytest
@@ -88,35 +89,43 @@ def test_discovery_and_view_registration(service):
         assert large['structuredContent']['limitation'] and project in large['content'][0]['text']
 
 
+def text_call(client, host, name, **args):
+    deadline = time.monotonic() + 45
+    while True:
+        result = request(client, 'tools/call', dict(name=name, arguments=args), host=host)
+        assert not result.get('isError'), result
+        data = json.loads(result['content'][0]['text'])
+        if data.get('state') != 'running':
+            return data
+        assert time.monotonic() < deadline, data
+        time.sleep(.1)
+        name = 'job_status'
+        args = dict(project=data['project'], job_id=data['job_id'])
+
+
 def test_shared_design_text_only_restore_and_pin(service):
     app, client = service
     connect(app)
     design = json.loads(Path('examples/organizer.json').read_text())
     with client('maker') as owner:
-        def call(host, name, **args):
-            result = request(owner, 'tools/call', dict(name=name, arguments=args), host=host)
-            assert not result.get('isError'), result
-            return json.loads(result['content'][0]['text'])
-
-        blank = call('ChatGPT', 'new_project')
+        blank = text_call(owner, 'ChatGPT', 'new_project')
         project = blank['project_id']
         edits = [dict(op='add_dimension', name=n, value=v) for n, v in design['dimensions'].items()]
         edits += [dict(op='add_part', name='organizer', part=design['parts']['organizer']),
                   dict(op='add_instance', name='tray', instance=design['instances']['tray'])]
-        first = finish(owner, call('ChatGPT', 'save_edits', project=project, edits=edits,
-                                   base_revision=blank['revision_id'], request_id='tray'))['result']['revision_id']
+        first = text_call(owner, 'ChatGPT', 'save_edits', project=project, edits=edits,
+                          base_revision=blank['revision_id'], request_id='tray')['result']['revision_id']
         edits = [dict(op='add_part', name='cup', part=design['parts']['cup']),
                  dict(op='add_instance', name='compartment', instance=design['instances']['compartment']),
                  dict(op='set_dimension', name='left_width', value=42)]
-        second = finish(owner, call('Gemini', 'save_edits', project=project, edits=edits,
-                                    base_revision=first, request_id='cup'))['result']['revision_id']
-        opened = call('Claude', 'read_project', project=project)
+        second = text_call(owner, 'Gemini', 'save_edits', project=project, edits=edits,
+                           base_revision=first, request_id='cup')['result']['revision_id']
+        opened = text_call(owner, 'Claude', 'read_project', project=project)
         assert opened['revision_url'] == f'{ORIGIN}/#project={project}&revision={second}'
         assert opened['design']['dimensions']['left_width'] == 42
         assert opened['design']['dimensions']['right_width'] == 40
         assert opened['design'] == owner.get('/projects/' + project).json()['design']
-        check = finish(owner, call('Claude', 'inspect_model', project=project, base_revision=second,
-                                   request_id='fit'))
+        check = text_call(owner, 'Claude', 'inspect_model', project=project, base_revision=second, request_id='fit')
         assert 'findings' in check['result']
         chunk = 0
         raw = bytearray()
@@ -163,11 +172,8 @@ def test_reviewed_sketch_and_opening_match_text_only_clients(service, api, tmp_p
     with client('maker') as owner:
         for host in ('Claude', 'Gemini', 'ChatGPT'):
             project = publish(owner, bundle, 'application/zip').split('/')[-1]
-            started = request(owner, 'tools/call', dict(name='save_edits', arguments=dict(project=project, **reply)),
-                              host=host)
-            job = finish(owner, json.loads(started['content'][0]['text']))
-            reopened = request(owner, 'tools/call', dict(name='read_project', arguments=dict(project=project)), host=host)
-            record = json.loads(reopened['content'][0]['text'])
+            job = text_call(owner, host, 'save_edits', project=project, **reply)
+            record = text_call(owner, host, 'read_project', project=project)
             assert record['revision_id'] == job['result']['revision_id'] == saved['revision_id']
             assert record['design'] == saved['design']
             assert record['design']['protected'] == ['floor']
@@ -202,6 +208,7 @@ def test_negotiated_file_targets_and_recovery(service, monkeypatch):
         assert result['resultType'] == 'input_required' and 'inputRequests' not in result
         target, = result['_meta'][FILES]['uploads']
         assert target['credentials'] == 'include' and target['fileId'] == 'shape'
+        assert urlsplit(target['url'])[:2] == urlsplit(ORIGIN)[:2]
         put = urlsplit(target['url']).path
         assert client('other').put(put, content=model, headers=target['headers']).status_code == 404
         assert owner.put(put, content=model.upper(), headers=target['headers']).status_code == 400
@@ -221,6 +228,7 @@ def test_negotiated_file_targets_and_recovery(service, monkeypatch):
             assert 'No file' in fallback['content'][0]['text'] and base in fallback['content'][0]['text']
         result = request(owner, 'tools/call', get_file, version=MODERN, files={'download': {}})
         target, = result['_meta'][FILES]['downloads']
+        assert urlsplit(target['url'])[:2] == urlsplit(ORIGIN)[:2]
         get = urlsplit(target['url']).path
         assert target['credentials'] == 'include' and target['mimeType'] == 'model/3mf'
         assert get not in str(result['content']) and 'data' not in result['structuredContent']
