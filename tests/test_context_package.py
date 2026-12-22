@@ -101,7 +101,7 @@ def test_attachment_requires_current_target_and_confirmed_scale(checker, tmp_pat
     ]:
         result = checker(*args)
         assert result.returncode == 2 and not result.stdout
-        assert reason in result.stderr.lower()
+        assert reason in result.stderr.splitlines()[-1].lower()
     (tmp_path / "part.stl").write_text("not a mesh")
     invalid = checker(*mini, "--confirm-mm", "--input", "part.stl")
     assert invalid.returncode == 2 and not invalid.stdout and "download" in invalid.stderr.lower()

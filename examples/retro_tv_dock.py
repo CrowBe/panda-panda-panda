@@ -46,7 +46,7 @@ def main():
     for y in (-14, 14):
         case -= Manifold.cylinder(3, 7.3, 7.3, 32).translate((32, y, 10))
     # A separate closed pocket for an inert 8 × 2 mm ceramic token, not the charger.
-    case -= Manifold.cylinder(2.64, 4.4, 4.4, 24).translate((32, 0, 2.12))
+    case -= Manifold.cylinder(3.24, 4.4, 4.4, 24).translate((32, 0, 2.12))
     knob = Manifold.cylinder(6, 7, 7, 32)
     knob += Manifold.cube((2, 6, 1)).translate((-1, 0, 6))
 

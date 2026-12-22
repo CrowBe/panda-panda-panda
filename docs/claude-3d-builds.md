@@ -53,7 +53,7 @@ python3 "$S/bambu_import.py" import "$D/revised.3mf" --parent-id FIRST --reviewe
 python3 "$S/bambu_prepare.py" preview REVISED "$D/settings.json"
 ```
 
-Expect `REVIEW`, one plate, both knobs and `assembly.verdict: OK`. Inspect the PNG under the reported `directory`, the slot plan, poses, findings and 3 mm brim. Orange PLA is requested, **not** assumed loaded. The cavity roof at Z = 4.76 mm raises an overhang warning. Check bridging and whether the pause precedes the roof. Don't fill the pocket with supports or bury the charger. Redesign if uncertain. To accept the preview for further review only:
+Expect `REVIEW`, one plate, both knobs and `assembly.verdict: OK`. Inspect the PNG under the reported `directory`, the slot plan, poses, findings and 3 mm brim. Orange PLA is requested, **not** assumed loaded. The token sits from Z = 2.12 to 4.12 mm. The 5 mm pause leaves the pocket open below its 5.36 mm roof. Verify that the sliced toolpaths pause before the first bridge over the pocket. Don't fill it with supports or bury the charger. Redesign if uncertain. To accept the preview for further review only:
 
 ```bash
 # PREVIEW = preview_id, CHILD = candidate_id returned by accept
