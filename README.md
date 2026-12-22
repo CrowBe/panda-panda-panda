@@ -1,10 +1,20 @@
 # Panda Panda Panda
 
-Turn Claude Code or Codex into your personal 3D printing assistant for Bambu Lab printers.
+**Design and print parts on your Bambu Lab printer with the filament and hardware you already have.**
 
-**Using Claude 3D Builds?** [Share a workshop brief](docs/context.md) before designing, then [check a downloaded STL or 3MF locally](docs/claude-3d-builds.md). This is a file handoff, not a connection to Claude's private projects. The original retro TV dock example demonstrates preparation only. A real Claude export, Studio round trip and physical fit are still unverified.
+“Can I fit this organizer on my A1 mini and use the magnets in my drawer?” Panda is an open-source 3D printing assistant that helps you check the fit before you print. You can work on the same Panda project with ChatGPT, Claude or Gemini.
 
-**Want to keep editing when you switch assistants?** [Try Panda Builds](docs/builds.md) in your browser. Change the pin on a hinged organizer, check the lid's travel and take your editable Panda project offline. Use reviewed text with Claude, ChatGPT or Gemini, or configure the optional [MCP tools and connectors](docs/connectors.md). Local protocol tests don't establish live host support or directory approval.
+## Try Panda Builds in v1.1.0
+
+- [Give any chat a workshop brief](https://github.com/mvanhorn/panda-panda-panda/blob/v1.1.0/docs/context.md). Choose which printer limits, spool colors, hardware and measurements to share. Paste the brief into your chat. No installation required.
+- [Edit a hinged organizer](https://github.com/mvanhorn/panda-panda-panda/blob/v1.1.0/docs/builds.md#try-the-hinged-organizer). Select the hinge pin in Panda’s browser editor and copy a request to change its diameter into your chat. Paste the reply back into Panda to preview the change before saving.
+- [Check an STL or 3MF before printing](https://github.com/mvanhorn/panda-panda-panda/blob/v1.1.0/docs/claude-3d-builds.md). Compare the model with your printer limits and parts list before sending it to Bambu Studio. For Claude 3D Builds, Panda reads exported files and can’t sync private project history.
+
+[Get Panda Builds v1.1.0](https://github.com/mvanhorn/panda-panda-panda/releases/tag/v1.1.0) · [Optional MCP connectors](https://github.com/mvanhorn/panda-panda-panda/blob/v1.1.0/docs/connectors.md) · [Claude Skill for single-part STL checks (ZIP)](https://github.com/mvanhorn/panda-panda-panda/releases/download/v1.1.0/panda-context.zip)
+
+The examples use local models and simulated chat connections. We haven’t verified live assistant integrations, a real Claude export, a Bambu Studio round trip or physical fit.
+
+## Print with the local skill
 
 You describe what you want to make - a custom clicker plaque of your dog, a Gridfinity drawer organizer, a multi-color toy with embedded magnets, or a photo turned into a textured filament painting - and Panda Panda Panda handles the whole loop from idea to physical object:
 
@@ -57,7 +67,7 @@ Prints with tree supports, brims, or standing stabilizer fins get a looping disc
 
 ## Start in 2 minutes
 
-If you have never used Panda Panda Panda before, start here. You do not need to memorize any Python commands to use it - once installed, you just talk to Claude Code or Codex in plain English.
+Follow the steps below to install the local skill for Claude Code or Codex. For the browser editor, follow the [Panda Builds setup guide](docs/builds.md#run-the-local-editor).
 
 ### 1. Clone and install the skill
 
