@@ -13,3 +13,6 @@ out/
 hardware_inventory.json
 hardware_inventory.json.lock
 .hardware_inventory_*.tmp
+tests/browser/node_modules/
+tests/browser/test-results/
+tests/browser/playwright-report/
