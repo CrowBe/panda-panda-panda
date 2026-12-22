@@ -2,6 +2,7 @@
 """Post-print animated assembly and disconnect guide generator (pure Python 3.9+ stdlib).
 
 Supports:
+  - attempt         : Render or check the selected plate of a reviewed Panda print attempt.
   - inspect-steps   : Inspect a .3mf (and optional manifest) for assembly, support, brim, pause-z, or fin steps.
   - build-stopmotion: Compile locked-camera real-life stop-motion photos into a 24fps H.264 MP4 (and optional GIF).
   - render-html     : Wrap looping MP4 video(s) and/or GIF(s), chapters, and callouts in a T3-native HTML card.
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import html as html_lib
 import importlib.util
 import json
@@ -34,6 +36,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import bambu_cad_preview as bcp  # noqa: E402
+import bambu_log  # noqa: E402
 
 DEFAULT_SLOT_COLORS: List[Tuple[int, int, int]] = [
     (242, 245, 250),  # A1 White
@@ -1298,10 +1301,12 @@ def render_webgl_guide(
     title: Optional[str] = None,
     manifest_path: Optional[Path] = None,
     max_total_faces: Optional[int] = None,
+    reviewed_steps: Optional[List[dict]] = None,
 ) -> Dict[str, Any]:
     """Generate a zero-dependency offline 60fps WebGL2 interactive 3D guide from a .3mf/.stl/.npz."""
     in_path = Path(input_path).resolve()
-    info = inspect_steps(in_path, manifest_path=manifest_path)
+    if reviewed_steps is None:
+        reviewed_steps = inspect_steps(in_path, manifest_path=manifest_path)["steps"]
     manifest: Dict[str, Any] = {}
     if manifest_path is not None and Path(manifest_path).is_file():
         manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
@@ -1386,7 +1391,7 @@ def render_webgl_guide(
             })
 
     guide_title = title or f"{in_path.stem} - 3D Plate & Steps Guide"
-    steps = info["steps"] or [{
+    steps = reviewed_steps or [{
         "title": "Inspect printed geometry",
         "do": "Let the build plate cool below 30 C before flexing the PEI sheet to release the part cleanly.",
         "avoid": "Do not pry flat PLA parts off a hot 55 C build plate.",
@@ -2698,11 +2703,92 @@ def build_stopmotion(
     return result
 
 
+def _plate_steps(job: dict, plate: dict) -> List[dict]:
+    """Only the selected slice and explicit maker instructions can imply operations."""
+    steps = []
+    for z in plate["pauses_mm"]:
+        inserts = [f"{op['count']} × {op['name']} in {op['part']} ({op['instance_id']})"
+                   for op in plate["inserts"] if round(op.get("pause_mm", -1), 3) == z]
+        steps.append(dict(kind="pause_insert", title=f"Pause at Z = {z:g} mm",
+                          do=f"At the {z:g} mm pause, seat " + "; ".join(inserts) + ". Check orientation and clearance.",
+                          avoid="Do not resume if any insert is missing or protrudes into the nozzle path."))
+    support = str(plate["supports"]).lower()
+    if support not in ("0", "false"):
+        title = "Remove supports" if support in ("1", "true") else "Check for supports in Studio"
+        steps.append(dict(kind="disconnect_supports", title=title,
+                          do="After cooling, brace the part at the seam and snip away only confirmed support material.",
+                          avoid="Do not lever against thin walls or tabs."))
+    brim = plate["brim_type"]
+    if brim != "no_brim":
+        width = plate.get("brim_width")
+        label = f"{width} mm " if width is not None else ""
+        steps.append(dict(kind="disconnect_brim", title=f"Check for {label}{brim or 'unknown'} brim",
+                          do="After cooling, peel any brim along the edge and trim the remaining lip.",
+                          avoid="Do not tear upward against the wall."))
+    for op in plate["inserts"]:
+        if "pause_mm" not in op:
+            steps.append(dict(kind="insert", title=f"Fit hardware to {op['part']}",
+                              do=f"Fit {op['count']} × {op['name']} to {op['instance_id']} after cooling.",
+                              avoid="Check alignment and dimensions before applying force."))
+    for step in job["settings"].get("assembly_steps", []):
+        iid = step["instance_id"]
+        if not any(iid in p["instance_ids"] for p in job["plates"]):
+            raise ValueError(f"Assembly instruction for unknown instance {iid}")
+        if iid in plate["instance_ids"]:
+            steps.append(dict(kind="assembly", title=step.get("title", f"Assemble {iid}"),
+                              do=step["do"], avoid=step.get("avoid", "Do not force a tight fit.")))
+    return steps or [dict(kind="inspect", title="Inspect the parts", do="Let the plate cool before removing parts.",
+                          avoid="No assembly instructions supplied. Check the design before joining parts.")]
+
+
+def attempt_guide(attempt_id: str, out_html: Path, *, final_plate: Optional[Path] = None,
+                  video: Optional[Path] = None, check: bool = False) -> dict:
+    job, plate = bambu_log.attempt_plate(attempt_id, final_plate)
+    if final_plate:
+        history, _ = bambu_log.load_log(bambu_log.default_log_path())
+        for entry in history["entries"]:
+            if entry.get("attempt_id") == attempt_id and entry["archive_sha256"] != plate["sliced_sha256"]:
+                raise ValueError("This is not the final slice linked to the operator's job.")
+    steps = _plate_steps(job, plate)
+    evidence = dict(attempt_id=attempt_id, plate_id=plate["plate_id"], sliced_sha256=plate["sliced_sha256"],
+                    state=job["state"], steps=steps)
+    stamp = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode())
+    marker = b"<!-- panda-guide "
+    if check:
+        body, _, receipt = out_html.read_bytes().rpartition(marker)
+        stamp.update(body)
+        if receipt != stamp.hexdigest().encode() + b" -->":
+            raise ValueError("Expired or changed guide. Regenerate for the final slice.")
+        return dict(evidence, verdict="OK")
+
+    status = {"manual": "operator slice · delivery unverified · original layout", "running": "matched running job"}
+    title = (f"Plate {plate['plate_id']} · {status.get(job['state'], 'review only')} · "
+             f"slice {plate['sliced_sha256'][:12]} · expires on re-slice")
+    if video:
+        tips = [{"title": s["title"], "body": f"{s['do']} {s['avoid']}"} for s in steps]
+        result = render_html_guide(dict(title=title, subtitle="Operator video · verify against final preview",
+                                        video=str(video), tips=tips), out_html, embed_base64=True)
+    else:
+        result = render_webgl_guide(Path(plate["packed"]), out_html, title=title, reviewed_steps=steps)
+    stamp.update(out_html.read_bytes())
+    with out_html.open("ab") as stream:
+        stream.write(marker + stamp.hexdigest().encode() + b" -->")
+    return dict(result, **evidence, bytes=out_html.stat().st_size)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Post-print animated assembly and disconnect guide generator (pure Python stdlib)."
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    attempt = sub.add_parser("attempt", help="Render the selected reviewed plate; no printing or device reads.")
+    attempt.add_argument("attempt_id")
+    attempt.add_argument("--out-html", required=True, type=Path)
+    attempt.add_argument("--final-plate", type=Path, help="Required after Studio handoff: final .gcode.3mf.")
+    mode = attempt.add_mutually_exclusive_group()
+    mode.add_argument("--video", type=Path, help="Embed a matching operator video instead of the packed mesh.")
+    mode.add_argument("--check", action="store_true", help="Check the existing HTML against this slice without replacing it.")
 
     p_ins = sub.add_parser("inspect-steps", help="Inspect a .3mf for assembly, support, brim, or pause-z steps.")
     p_ins.add_argument("--input", required=True, help="Path to .3mf, .stl, or .npz model.")
@@ -2761,6 +2847,11 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     args = parser.parse_args(argv)
     try:
+        if args.command == "attempt":
+            res = attempt_guide(args.attempt_id, args.out_html, final_plate=args.final_plate,
+                                video=args.video, check=args.check)
+            print(json.dumps(res, indent=2))
+            return 0
         if args.command == "inspect-steps":
             res = inspect_steps(Path(args.input), manifest_path=Path(args.manifest) if args.manifest else None)
             print(json.dumps(res, indent=2))
