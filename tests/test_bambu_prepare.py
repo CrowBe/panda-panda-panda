@@ -9,6 +9,7 @@ import pytest
 
 import bambu_3mf_pack as pack
 import bambu_cad_preview as cad
+import bambu_guide as guide
 import bambu_import as intake
 import bambu_prepare as prep
 from test_layout_and_materials import _write_box_npz, _write_box_stl
@@ -75,6 +76,15 @@ def test_missing_knob_and_unsafe_material_block(tmp_path):
     assert 'knob' in review['correction_request']
     review = prep.preview(first['candidate_id'], dict(CONFIG, nozzle_mm=0.2, material='PLA-CF'))
     assert review['verdict'] == 'BLOCKED' and '0.2' in review['correction_request']
+
+
+def test_unknown_assembly_instance_blocks_preview_before_packing(tmp_path):
+    parent = box(tmp_path)
+    unknown = parent['instances'][0]['id'] + '-piece-1'
+    settings = dict(CONFIG, assembly_steps=[{'instance_id': unknown, 'do': 'Dry-fit the joint.'}])
+    review = prep.preview(parent['candidate_id'], settings)
+    assert review['verdict'] == 'BLOCKED' and not review['plates']
+    assert f'unknown instance {unknown}' in review['correction_request']
 
 
 def test_color_faces_slots_and_shelf_swap(tmp_path):
@@ -178,11 +188,20 @@ def test_keyed_organizer_checks_actual_margins_protected_volume_and_brim(tmp_pat
     assert prep.preview(cid, settings)['verdict'] == 'BLOCKED'
     change['key_mm'] = 1
     assert prep.preview(cid, dict(settings, brim_mm=4))['verdict'] == 'BLOCKED'
+    settings['assembly_steps'] = [{'instance_id': iid, 'do': 'Dry-fit the joints.'},
+                                  {'instance_id': iid + '-piece-2', 'do': 'Check the puck.'}]
     result = prep.preview(cid, settings)
     assert result['verdict'] == 'REVIEW', result['correction_request']
     assert len(result['plates']) == 6 and len(result['assembly']['pair_checks']) == 15
     assert [p['plate_id'] for p in result['plates'] if p['inserts']] == [2]
     child = prep.accept(cid, result['preview_id'])
+    run = prep.load_preparation(child['candidate_id'])
+    for plate in run['plates']:
+        steps = guide._plate_steps(run, dict(plate, pauses_mm=[], supports='0', brim_type='no_brim'))
+        expected = ['Dry-fit the joints.']
+        if iid + '-piece-2' in plate['instance_ids']:
+            expected.append('Check the puck.')
+        assert [s['do'] for s in steps if s['kind'] == 'assembly'] == expected
     scene = intake.load_scene(child['candidate_id'])
     assert len(scene['instances']) == 6 and scene['counts'] == {'dock': 1}
     assert max(i['dimensions_mm'][1] for i in scene['instances']) > 175

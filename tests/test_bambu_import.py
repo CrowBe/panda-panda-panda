@@ -11,6 +11,8 @@ import pytest
 
 import bambu_3mf_pack
 import bambu_import as intake
+import bambu_prepare as prep
+import bambu_printers
 
 
 def model(resources, build='', unit='millimeter'):
@@ -130,14 +132,38 @@ def test_local_pack_is_one_instance_with_two_labeled_color_bodies(tmp_path):
     stl = tmp_path / 'triangle.stl'
     stl.write_bytes(struct.pack('<80sI12fH', b'', 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0))
     manifest = tmp_path / 'plate.json'
-    manifest.write_text(json.dumps({'objects': [{'name': 'dial', 'extruder': 1, 'parts': [
-        {'name': 'edge', 'source': str(stl), 'extruder': 2},
-        {'name': 'fill', 'source': str(stl), 'extruder': 1}]}]}))
+    manifest.write_text(json.dumps({
+        'project_overrides': {'filament_colour': ['#FF0000'] * 4},
+        'slot_materials': {'1': 'pla', '2': 'pla-matte'},
+        'objects': [{'name': 'dial', 'extruder': 1, 'parts': [
+            {'name': 'edge', 'source': str(stl), 'extruder': 2},
+            {'name': 'fill', 'source': str(stl), 'extruder': 1}]}]}))
     path = tmp_path / 'generated.3mf'
     bambu_3mf_pack.pack_from_manifest(manifest, path)
     report = intake.import_model(path)
     assert report['counts'] == {'dial': 1}
     assert [(b['name'], b['colors']) for b in report['instances'][0]['bodies']] == [('edge', [0]), ('fill', [1])]
+    assert [p['material'] for p in report['palette']] == ['PLA Matte', 'PLA Basic']
+    slots = prep._slot_plan(report, bambu_printers.get_printer('a1_mini'), {}, {})
+    assert [s['material'] for s in slots] == ['pla-matte', 'pla']
+
+
+@pytest.mark.parametrize('metadata, expected', [
+    ({'filament_type': ['PLA', 'PETG']}, ['PLA', 'PETG']),
+    ({'filament_type': ['PLA', 'PLA', 'PETG', 'PETG'],
+      'filament_settings_id': ['Bambu PLA Basic @BBL H2D', 'Bambu PETG HF @BBL H2D']}, ['PLA Basic', 'PETG HF']),
+    ({'filament_type': ['PLA', 'PETG'], 'filament_settings_id': ['Bambu PLA Basic'] * 2}, ['PLA Basic', 'PETG']),
+    ({'filament_type': ['PLA'], 'filament_settings_id': ['Bambu PLA Matte'] * 2 + [''] * 2}, ['PLA Matte', 'PLA']),
+    ({'filament_settings_id': ['Bambu PETG HF', 'custom profile']}, ['PETG HF', None]),
+    ({'filament_type': ['PLA', '']}, ['PLA', None]),
+])
+def test_same_color_paint_and_extruder_keep_slot_materials(tmp_path, metadata, expected):
+    path = package(tmp_path, model(mesh(second='paint_color="8"'), ITEM), {
+        'Metadata/project_settings.config': json.dumps({'filament_colour': ['#ff0000', '#FF0000FF'], **metadata}),
+        'Metadata/model_settings.config': '<config><object id="1"><metadata key="extruder" value="1"/></object></config>'})
+    scene = intake.load_scene(intake.import_model(path)['candidate_id'])
+    assert scene['palette'] == [{'color': '#FF0000', 'material': material} for material in expected]
+    assert scene['instances'][0]['bodies'][0]['tri_colors'] == [0, 1]
 
 
 def test_standard_and_bambu_colors_agree_without_importing_machine_commands(tmp_path):
@@ -153,6 +179,7 @@ def test_standard_and_bambu_colors_agree_without_importing_machine_commands(tmp_
     for report in (first, second):
         scene = intake.load_scene(report['candidate_id'])
         assert [p['color'] for p in scene['palette']] == ['#AA0000', '#112233']
+        assert [p['material'] for p in scene['palette']] == [None, None]
         assert scene['instances'][0]['bodies'][0]['tri_colors'] == [0, 1]
         assert 'FOREIGN' not in json.dumps(scene)
 

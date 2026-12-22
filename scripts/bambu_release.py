@@ -149,6 +149,30 @@ def _toolpath(stream):
     return len(labels), pauses
 
 
+def _filament_values(settings, key, fid):
+    # Like the packer, allow multiple entries per filament, with a stride per key.
+    colors, values = settings.get('filament_colour'), settings.get(key)
+    if (not isinstance(colors, list) or not 1 <= fid <= len(colors) or
+            not isinstance(values, list) or not values or len(values) % len(colors)):
+        raise ValueError(f'Filament {fid}: missing or ambiguous sliced material setting {key}')
+    stride = len(values) // len(colors)
+    return values[(fid - 1) * stride:fid * stride]
+
+
+def _stock_matches(slot, material):
+    """A family alone cannot establish a specific variant on a physical spool."""
+    preset = pack.MATERIAL_PRESETS[material]
+    name = preset['settings_prefix'].casefold()
+    labels = {material, name, name.removeprefix('bambu ')}
+    kind = str(slot.get('type') or '').strip().casefold()
+    brand = str(slot.get('sub_brand') or '').strip().casefold()
+    if kind != preset['filament_type'].casefold() and kind not in labels:
+        return False
+    if brand:
+        return slot.get('rfid_verified') is True and brand in labels
+    return kind in labels
+
+
 def _archive(run, plate, sliced, preview, status):
     with zipfile.ZipFile(sliced) as archive:
         members = archive.namelist()
@@ -200,14 +224,18 @@ def _archive(run, plate, sliced, preview, status):
     for fid, used in required_g.items():
         row = run['slot_map'][fid - 1]
         filament = info.find(f"filament[@id='{fid}']")
+        preset = pack.MATERIAL_PRESETS[row['material']]
+        types = _filament_values(settings, 'filament_type', fid)
+        ids = _filament_values(settings, 'filament_settings_id', fid)
         if (filament.get('color', '').upper() != row['color'] or
-                pack._normalize_material_preset_key(filament.get('type')) != row['material'] or
+                filament.get('type', '').upper() != preset['filament_type'] or
+                any(t != preset['filament_type'] for t in types) or
+                any(str(name).partition(' @BBL ')[0] != preset['settings_prefix'] for name in ids) or
                 (printers.PRINTERS[printer].is_multi_nozzle and nozzles.get(fid) != row['extruder'])):
             raise ValueError(f'Filament {fid}: sliced color, material or nozzle changed')
         slot = slots.get(row['slot'], {})
         available = slot.get('remain_grams')
-        if (slot.get('remain_unknown') or slot.get('hex') != row['color'] or
-                pack._normalize_material_preset_key(slot.get('type')) != row['material']):
+        if slot.get('remain_unknown') or slot.get('hex') != row['color'] or not _stock_matches(slot, row['material']):
             available = None
         rows.append(dict(row, grams=used, buffered_g=round(used * (1 + preflight.DEFAULT_RUNWAY_MARGIN), 2),
                          remaining_g=None if available is None else round(available - used, 2)))
@@ -341,7 +369,7 @@ def _observe(job, adapter):
         slot = row['slot']
         s = slots.get(slot, {})
         if (not slot or slot in grams or s.get('hex') != row['color'] or s.get('present') is not True or
-                pack._normalize_material_preset_key(s.get('type')) != row['material'] or
+                not _stock_matches(s, row['material']) or
                 not s.get('rfid_uuid') or s.get('rfid_verified') is not True or
                 not math.isfinite(s.get('remain_grams') or 0)):
             raise ValueError(f'Unverified filament or slot {slot}')

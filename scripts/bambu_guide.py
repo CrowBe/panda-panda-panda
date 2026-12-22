@@ -2730,11 +2730,13 @@ def _plate_steps(job: dict, plate: dict) -> List[dict]:
             steps.append(dict(kind="insert", title=f"Fit hardware to {op['part']}",
                               do=f"Fit {op['count']} × {op['name']} to {op['instance_id']} after cooling.",
                               avoid="Check alignment and dimensions before applying force."))
+    packed_ids = {iid for p in job["plates"] for iid in p["instance_ids"]}
     for step in job["settings"].get("assembly_steps", []):
         iid = step["instance_id"]
-        if not any(iid in p["instance_ids"] for p in job["plates"]):
+        targets = set(step.get("piece_ids", [iid]))
+        if not targets or not targets <= packed_ids:
             raise ValueError(f"Assembly instruction for unknown instance {iid}")
-        if iid in plate["instance_ids"]:
+        if not targets.isdisjoint(plate["instance_ids"]):
             steps.append(dict(kind="assembly", title=step.get("title", f"Assemble {iid}"),
                               do=step["do"], avoid=step.get("avoid", "Do not force a tight fit.")))
     return steps or [dict(kind="inspect", title="Inspect the parts", do="Let the plate cool before removing parts.",
