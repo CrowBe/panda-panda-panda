@@ -10,7 +10,7 @@ pytest.importorskip('mcp')
 pytest.importorskip('fastapi')
 pytest.importorskip('build123d')
 pytest.importorskip('manifold3d')
-from httpx2 import HTTPStatusError
+from starlette.testclient import httpx as test_http
 from test_builds_tools import rpc, connect
 from test_project_service import key, service, publish
 from builds.bridge import observe, Client
@@ -41,7 +41,7 @@ def test_only_selected_fields_and_jobs(service, tmp_path, monkeypatch):
         reader = client('designer')
         args = dict(project=pid, base_revision=base)
         bridge.refresh(session, reading)
-        with pytest.raises(HTTPStatusError, match='400'):
+        with pytest.raises(test_http.HTTPStatusError, match='400'):
             bridge.refresh(session, dict(reading, fields={'hardware': []}))
         facts = rpc(reader, 'workshop', {'project': pid})
         assert facts['observed_at'] == reading['observed_at'] and facts['live']
@@ -51,12 +51,12 @@ def test_only_selected_fields_and_jobs(service, tmp_path, monkeypatch):
         assert job['state'] == 'awaiting_operator'
         assert rpc(reader, 'cancel_job', ref)['state'] == 'cancelled'
         assert not bridge.pending(session)
-        with pytest.raises(HTTPStatusError, match='404'):
+        with pytest.raises(test_http.HTTPStatusError, match='404'):
             bridge.collect(session, job['job_id'])
         selected = rpc(reader, 'request_preparation', dict(args, request_id='selected'))
         copy = ProjectStore(tmp_path).import_bundle(bridge.collect(session, selected['job_id']))
         assert copy['design'] == owner.get(path).json()['design']
-        with pytest.raises(HTTPStatusError, match='404'):
+        with pytest.raises(test_http.HTTPStatusError, match='404'):
             bridge.collect(session, selected['job_id'])
         job = rpc(reader, 'request_preparation', dict(args, request_id='second'))
         assert bridge.pending(session)[0]['job_id'] == job['job_id']
@@ -86,9 +86,9 @@ def test_expired_grant_cannot_refresh_or_collect(service):
         job = rpc(owner, 'request_preparation', args)
         time.sleep(1.1)
         assert rpc(owner, 'workshop', {'project': pid}, error=True)['status'] == 403
-        with pytest.raises(HTTPStatusError, match='404'):
+        with pytest.raises(test_http.HTTPStatusError, match='404'):
             bridge.refresh(session, reading)
-        with pytest.raises(HTTPStatusError, match='404'):
+        with pytest.raises(test_http.HTTPStatusError, match='404'):
             bridge.collect(session, job['job_id'])
         info = rpc(owner, 'job_status', dict(project=pid, job_id=job['job_id']))
         assert info['state'] == 'cancelled'
