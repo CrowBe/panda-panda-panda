@@ -12,6 +12,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = [
     REPO_ROOT / "scripts" / "bambu_context.py",
+    REPO_ROOT / "scripts" / "bambu_import.py",
+    REPO_ROOT / "scripts" / "bambu_prepare.py",
+    REPO_ROOT / "scripts" / "bambu_release.py",
     REPO_ROOT / "scripts" / "bambu_preflight.py",
     REPO_ROOT / "scripts" / "bambu_3mf_pack.py",
     REPO_ROOT / "scripts" / "bambu_cad_preview.py",
