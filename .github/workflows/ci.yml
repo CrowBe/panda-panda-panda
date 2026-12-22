@@ -45,5 +45,47 @@ jobs:
           python-version: "3.12"
       - name: Install optional CAD dependencies and pytest
         run: python3 -m pip install --upgrade pytest -r requirements-cad.txt
-      - name: Run cad_lib parametric geometry tests (no silent skip)
-        run: python3 -m pytest -v tests/test_cad_lib.py
+      - name: Run parametric geometry and preparation tests
+        run: |
+          python3 -m pytest -v -rs --junitxml=cad.xml tests/test_cad_lib.py tests/test_bambu_prepare.py
+          if grep -q '<skipped' cad.xml; then exit 1; fi
+
+  test-analysis:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run motion and stress references with pinned solvers
+        run: |
+          python3 -m pip install pytest -r requirements-analysis.txt
+          python3 -m pytest -v -rs --junitxml=analysis.xml tests/test_builds_motion.py tests/test_builds_stress.py
+          if grep -q '<skipped' analysis.xml; then exit 1; fi
+
+  test-builds:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Set up the editor, project service and analysis workers
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install pytest -r requirements-analysis.txt -r requirements-service.txt
+      - name: Exercise local and authenticated project workflows
+        run: |
+          .venv/bin/python -m pytest -v -rs --junitxml=builds.xml \
+            tests/test_builds_{cad,editor,assembly,tools,hosts,journey}.py \
+            tests/test_project_service.py tests/test_workshop_bridge.py
+          if grep -q '<skipped' builds.xml; then exit 1; fi
+      - name: Run the Chromium journeys against a disposable editor
+        working-directory: tests/browser
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npm test
