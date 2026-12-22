@@ -1,6 +1,18 @@
 # Panda Panda Panda
 
-Turn Claude Code or Codex into your personal 3D printing assistant for Bambu Lab printers.
+**An open-source companion to Claude 3D Builds for Bambu Lab printers. Works with ChatGPT and Gemini, too.**
+
+“Can I print this on my A1 mini with the filament I have loaded and the magnets in my drawer?” Panda helps you answer that before you start a print.
+
+## Try Panda Builds in v1.1.0
+
+- [Give any chat a workshop brief](https://github.com/mvanhorn/panda-panda-panda/blob/v1.1.0/docs/context.md). Choose which printer limits, spool colors, hardware and measurements to share. Paste the brief into Claude, ChatGPT or Gemini. No installation required.
+- [Check a Claude 3D Builds download](https://github.com/mvanhorn/panda-panda-panda/blob/v1.1.0/docs/claude-3d-builds.md). Compare the STL or 3MF with your printer limits and parts list before sending it in Bambu Studio. Panda works with exported files and can't sync Claude’s private project history.
+- [Edit the same Panda project across chats](https://github.com/mvanhorn/panda-panda-panda/blob/v1.1.0/docs/builds.md#try-the-hinged-organizer). In the browser editor, select a part and copy an edit request into any of the three chats. Paste the reply back to preview the change before saving.
+
+[Get Panda Builds v1.1.0](https://github.com/mvanhorn/panda-panda-panda/releases/tag/v1.1.0) · [Claude Skill for single-part STL checks (ZIP)](https://github.com/mvanhorn/panda-panda-panda/releases/download/v1.1.0/panda-context.zip) · [Optional MCP connectors](https://github.com/mvanhorn/panda-panda-panda/blob/v1.1.0/docs/connectors.md)
+
+## Claude Code and Codex on `main`
 
 You describe what you want to make - a custom clicker plaque of your dog, a Gridfinity drawer organizer, a multi-color toy with embedded magnets, or a photo turned into a textured filament painting - and Panda Panda Panda handles the whole loop from idea to physical object:
 
@@ -53,7 +65,7 @@ Prints with tree supports, brims, or standing stabilizer fins get a looping disc
 
 ## Start in 2 minutes
 
-If you have never used Panda Panda Panda before, start here. You do not need to memorize any Python commands to use it - once installed, you just talk to Claude Code or Codex in plain English.
+For the **Panda Builds editor and workshop tools**, follow the [v1.1.0 installation instructions](https://github.com/mvanhorn/panda-panda-panda/releases/tag/v1.1.0). The steps below install the Claude Code and Codex skill from `main`.
 
 ### 1. Clone and install the skill
 
