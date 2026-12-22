@@ -64,6 +64,7 @@
       <nav>
         <button data-panel="design" aria-pressed="true"><i data-icon="sliders"></i>Design</button>
         <button data-panel="checks"><i data-icon="check"></i>Checks</button>
+        <button data-panel="assembly" disabled><i data-icon="cube"></i>Build</button>
         <button data-panel="chat"><i data-icon="chat"></i>Chat</button>
       </nav>
       <div class="scroll">
@@ -83,6 +84,21 @@
           </div>
         </section>
         <section id="checks" class="block" hidden><h2>Print checks</h2><div aria-live="polite"></div></section>
+        <section id="assembly" hidden>
+          <div class="block">
+            <div class="row"><h2>Assembly</h2><button id="updateKit" class="outline">Update</button></div>
+            <p id="kitStatus" role="status"></p>
+            <div id="poses" hidden>
+              <div class="row"><button id="whole">Assembled</button><button id="explode">Exploded</button></div>
+              <div id="steps"></div>
+            </div>
+          </div>
+          <div id="materials" hidden>
+            <div id="parts" class="block"></div>
+            <div id="stock" class="block"></div>
+            <div id="cutList" class="block"></div>
+          </div>
+        </section>
         <section id="chat" class="block" hidden>
           <h2>Ask a chat assistant</h2>
           <p>Copy a reviewed request to Claude, ChatGPT or Gemini. Nothing is sent automatically.</p>
@@ -98,7 +114,7 @@
     </aside>
   </main>
   <dialog id="projects">
-    <h2>Open local project</h2><p>A new name starts a blank design. Save drafts before switching.</p>
+    <h2>Open local project</h2><p>Try <a href="?project=organizer">Organizer</a> or <a href="?project=shelf">Shelf</a>. A new name starts a blank design. Save drafts before switching.</p>
     <form><label>Project name<input name="project" required pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,127}" placeholder="organizer"></label>
     <footer><button type="button" data-close>Cancel</button><button class="primary">Open</button></footer></form>
   </dialog>

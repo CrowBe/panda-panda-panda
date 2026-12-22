@@ -2,8 +2,8 @@
 
     python builds/editor.py --port 8765
 
-The root page opens the example organizer. /?project=NAME opens another
-local project, starting from a blank draft if it doesn't yet exist.
+The root page opens the organizer. /?project=shelf opens a hand-build example.
+Other new project names start from a blank draft.
 """
 
 from __future__ import annotations
@@ -25,8 +25,10 @@ WEB = ROOT / 'builds/web'
 sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT)]
 
 from bambu_cad_preview import inspect_cad
+from bambu_hardware import cmd_inventory
 from bambu_projects import Conflict, NAME, ProjectStore
 from bambu_viewer import WEBGL_PROGRAM
+from builds.instructions import instructions, patterns_pdf
 from cad_lib.exchange import import_reference
 from cad_lib.exporters import export_model
 from cad_lib.features import GENERATOR, build
@@ -34,6 +36,7 @@ from cad_lib.features import GENERATOR, build
 
 BLANK = dict(schema_version=1, unit='mm', parts={}, instances={}, dimensions={})
 STATIC = {'index.html': 'text/html', 'editor.css': 'text/css',
+          'assembly.js': 'text/javascript',
           'editor.js': 'text/javascript', 'renderer.js': 'text/javascript'}
 
 
@@ -96,10 +99,12 @@ def make_server(root: Path, port=0, *, origin=None):
         if not proxy.hostname or proxy.username or origin != 'https://' + proxy.netloc:
             raise ValueError('Expected an HTTPS origin without a path')
     store = ProjectStore(root, generators=[GENERATOR])
-    if not store.history('organizer'):
-        example = build(json.loads((ROOT / 'examples/organizer.json').read_bytes()))
-        store.save('organizer', example.design, assets=example.assets(), generator=GENERATOR,
-                   expected_base=None, request_id='example')
+    for project in ('organizer', 'shelf'):
+        path = ROOT / 'examples' / f'{project}.json'
+        if path.is_file() and not store.history(project):
+            example = build(json.loads(path.read_bytes()))
+            store.save(project, example.design, assets=example.assets(), generator=GENERATOR,
+                       expected_base=None, request_id='example')
     kernel = Lock()
 
     class Handler(BaseHTTPRequestHandler):
@@ -182,7 +187,21 @@ def make_server(root: Path, port=0, *, origin=None):
                     return dict(design=scene.design, **scene.preview())
                 if path == '/api/checks':
                     return _checks(scene)
+                if path == '/api/instructions':
+                    workshop = None
+                    if data.get('use_inventory') is True:
+                        options = argparse.Namespace(file=Path(root) / 'hardware_inventory.json', today=None, status='all')
+                        try:
+                            workshop = dict(hardware=cmd_inventory(options))
+                        except (OSError, ValueError) as exc:
+                            raise ValueError('Cannot read local hardware inventory.') from exc
+                    return instructions(scene, workshop=workshop, plates=data.get('plates'))
                 if path == '/api/export':
+                    if args['format'] == 'patterns':
+                        revision = data['base_revision'] or 'New'
+                        if data['edits']:
+                            revision = f"Draft {data.get('request_id', '')[:12]} on {revision[:12]}"
+                        return patterns_pdf(scene, revision)
                     return export_model(scene, args['format'])
                 if path != '/api/save':
                     raise ValueError('Unknown operation')
