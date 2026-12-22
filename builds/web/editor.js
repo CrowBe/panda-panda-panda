@@ -1,5 +1,7 @@
 import {Renderer, bounds, camera} from './renderer.js';
 import {assemblyPanel} from './assembly.js';
+import {mount as motion} from './motion.js';
+import {mount as stress} from './stress.js';
 
 const $ = id => document.getElementById(id);
 const all = selector => document.querySelectorAll(selector);
@@ -133,6 +135,7 @@ function changed() {
   $('answer').textContent='';
   $('empty').hidden = !!scene.instances.length;
   $('export').disabled = !scene.instances.length || head.read_only;
+  $('motion').disabled = $('stress').disabled = $('export').disabled;
   document.querySelector('[data-panel=assembly]').disabled = $('export').disabled;
   pose = null;
   assembly.changed(scene);
@@ -140,7 +143,7 @@ function changed() {
   panel('design');
   inspector();
   compare(past.length && head.instances.length ? head : null);
-  document.dispatchEvent(new CustomEvent('panda:change',{detail:snapshot()}));
+  document.dispatchEvent(new Event('panda:change'));
 }
 async function transition(next, redo) {
   const proposal = next.length ? await request('preview',payload(next)) : head;
@@ -181,6 +184,13 @@ $('history').onclick = () => {
   $('revisions').showModal();
 };
 all('[data-close]').forEach(node => node.onclick=()=>node.closest('dialog').close());
+for (const [name, mount] of Object.entries({motion, stress})) {
+  const dialog = $(name+'Dialog'), container = dialog.querySelector('div');
+  $(name).onclick = () => {
+    dialog.showModal();
+    if (!container.childElementCount) mount(container, snapshot, options => request(name,{...payload(),options}));
+  };
+}
 all('dialog').forEach(d=>d.addEventListener('close',()=>d.querySelector('[role=alert]')?.remove()));
 $('export').onclick=()=>$('downloads').showModal();
 all('[data-format]').forEach(node => node.onclick=()=>{
@@ -466,8 +476,6 @@ document.addEventListener('keydown',e=>{
 });
 new ResizeObserver(()=>{region=[]; draw();}).observe(model.canvas);
 
-// A sketch is a profile in a principal plane. Store a named height so it
-// remains adjustable after saving and reopening the new part.
 const paper=$('paper');
 let points=[];
 function grid() {
@@ -554,8 +562,6 @@ $('insert').onclick=()=>run('Reading…',async ()=>{
   message(ref.limitations.join(' · ')+(ref.kind==='mesh'?' · Shown in neutral gray.':''));
 });
 
-// The disclosure boundary lives in the browser. Neither chat text nor photo
-// bytes are submitted to the server. Only the returned typed edits cross it.
 function review(photo) {
   const {instance,point}=selection;
   const selected=feature();

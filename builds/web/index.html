@@ -72,6 +72,7 @@
           <div class="block">
             <div class="row"><h2>Parts <span id="count"></span></h2><button id="import"><i data-icon="plus"></i>Import</button></div>
             <div id="tree"></div>
+            <div class="row analysis"><button id="motion" class="outline" disabled>Motion</button><button id="stress" class="outline" disabled>Stress</button></div>
           </div>
           <div class="block">
             <div class="row"><h2>Dimensions</h2><span id="size"></span></div>
@@ -113,8 +114,14 @@
       <button id="askSelection" hidden><i data-icon="chat"></i><span></span><i data-icon="arrow"></i></button>
     </aside>
   </main>
+  <dialog id="motionDialog" class="solver">
+    <h2>Joint motion</h2><div></div><footer><button data-close>Close</button></footer>
+  </dialog>
+  <dialog id="stressDialog" class="solver">
+    <h2>Stress estimate</h2><div></div><footer><button data-close>Close</button></footer>
+  </dialog>
   <dialog id="projects">
-    <h2>Open local project</h2><p>Try <a href="?project=organizer">Organizer</a> or <a href="?project=shelf">Shelf</a>. A new name starts a blank design. Save drafts before switching.</p>
+    <h2>Open local project</h2><p>Try <a href="?project=organizer">Organizer</a>, <a href="?project=hinged">Hinged organizer</a>, <a href="?project=shelf">Shelf</a> or <a href="?project=beam">Beam</a>. A new name starts a blank design. Save drafts before switching.</p>
     <form><label>Project name<input name="project" required pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,127}" placeholder="organizer"></label>
     <footer><button type="button" data-close>Cancel</button><button class="primary">Open</button></footer></form>
   </dialog>

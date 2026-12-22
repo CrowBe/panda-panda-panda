@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "unit": "mm",
+  "dimensions": {
+    "floor": 3, "left_width": 58, "pin_diameter": 3,
+    "bore": {"ref": "pin_diameter", "offset": 0.5}
+  },
+  "protected": ["floor"],
+  "constraints": [
+    {"left": "left_width", "op": ">=", "right": 24},
+    {"left": "left_width", "op": "<=", "right": 62},
+    {"left": "pin_diameter", "op": ">=", "right": 2.8},
+    {"left": "pin_diameter", "op": "<=", "right": 3.2}
+  ],
+  "parts": {
+    "tray": {
+      "kernel": "build123d", "color": "#356764",
+      "features": [
+        {"id": "base", "op": "extrude", "profile": {"type": "rect", "width": 138, "depth": 68, "radius": 9}, "height": 18},
+        {"id": "left", "op": "extrude", "mode": "cut", "profile": {"type": "rect", "width": "left_width", "depth": 56, "radius": 6}, "height": 16, "at": [-32, 0, "floor"]},
+        {"id": "socket", "op": "extrude", "mode": "cut", "profile": {"type": "rect", "width": 57, "depth": 55, "radius": 5.5}, "height": 16, "at": [32, 0, "floor"]}
+      ]
+    },
+    "cup": {
+      "kernel": "build123d", "color": "#ED9951",
+      "features": [
+        {"id": "shell", "op": "extrude", "profile": {"type": "rect", "width": 56, "depth": 54, "radius": 5}, "height": 31},
+        {"id": "well", "op": "extrude", "mode": "cut", "profile": {"type": "rect", "width": 52, "depth": 50, "radius": 3}, "height": 30, "at": [0, 0, 2]},
+        {"id": "supports", "op": "extrude", "profile": {"type": "rect", "width": 10, "depth": 5.5}, "height": 5.5, "at": [19, 28.25, 25], "mirror": "YZ"},
+        {"id": "knuckles", "op": "extrude", "profile": {"type": "circle", "diameter": 7}, "height": 10, "at": [14, 31, 33], "rotate": [0, 90, 0], "mirror": "YZ"},
+        {"id": "bores", "op": "extrude", "mode": "cut", "profile": {"type": "circle", "diameter": "bore"}, "height": 50, "at": [-25, 31, 33], "rotate": [0, 90, 0]}
+      ]
+    },
+    "lid": {
+      "kernel": "build123d", "color": "#FFF0CA",
+      "features": [
+        {"id": "cover", "op": "extrude", "profile": {"type": "rect", "width": 56, "depth": 54, "radius": 5}, "height": 3},
+        {"id": "tab", "op": "extrude", "profile": {"type": "rect", "width": 18, "depth": 8, "radius": 3}, "height": 3, "at": [0, -28, 0]},
+        {"id": "bridge", "op": "extrude", "profile": {"type": "rect", "width": 26, "depth": 6}, "height": 3, "at": [0, 28, 0]},
+        {"id": "knuckle", "op": "extrude", "profile": {"type": "circle", "diameter": 7}, "height": 26, "at": [-13, 31, 1.5], "rotate": [0, 90, 0]},
+        {"id": "bore", "op": "extrude", "mode": "cut", "profile": {"type": "circle", "diameter": "bore"}, "height": 28, "at": [-14, 31, 1.5], "rotate": [0, 90, 0]}
+      ]
+    },
+    "pin": {
+      "kernel": "build123d", "color": "#354660",
+      "features": [
+        {"id": "shaft", "op": "extrude", "profile": {"type": "circle", "diameter": "pin_diameter"}, "height": 50}
+      ]
+    }
+  },
+  "instances": {
+    "tray": {"part": "tray"},
+    "compartment": {"part": "cup", "at": [32, 0, "floor"]},
+    "lid": {"part": "lid", "at": [32, 0, 34.5]},
+    "pin": {"part": "pin", "at": [7, 31, 36], "rotate": [0, 90, 0]}
+  },
+  "joints": {
+    "seated": {"kind": "fixed", "parent": "tray", "child": "compartment", "origin": [32, 0, 3]},
+    "open_lid": {"kind": "hinge", "parent": "compartment", "child": "lid", "origin": [0, 31, 33], "axis": [-1, 0, 0], "limits": [0, 90]},
+    "inserted": {"kind": "fixed", "parent": "compartment", "child": "pin", "origin": [0, 31, 33]}
+  }
+}

@@ -84,6 +84,10 @@ def _revision(design, assets, kind, generator, parent_revision_id=None, restored
     return dict(record, revision_id=_digest(_json(record)))
 
 
+def _detached_revision(source):
+    return _revision(source['design'], source['assets'], source['kind'], source['generator'])
+
+
 def compare(before: dict, after: dict) -> list[dict]:
     """Compare two read results or a draft, including named asset hashes, not local IDs."""
     changes = []
@@ -254,8 +258,7 @@ class ProjectStore:
     def fork(self, project_id: str, revision_id: str) -> dict:
         """Detach just this revision and its assets, without earlier or later private data."""
         source = self.read(project_id, revision_id)
-        copy = _revision(source['design'], source['assets'], source['kind'], source['generator'])
-        return self._install([copy], {})
+        return self._install([_detached_revision(source)], {})
 
     def _install(self, history, blobs):
         project_id = uuid.uuid4().hex
@@ -303,23 +306,38 @@ class ProjectStore:
             history.append(_revision(design, assets, 'mesh', pin, parent))
         return self._install(history, blobs)
 
-    def export_bundle(self, project_id: str) -> bytes:
-        """Export one consistent full-history snapshot. No local project or request IDs."""
+    def export_bundle(self, project_id: str, revision_id: Optional[str] = None) -> bytes:
+        """Export full history or one detached revision. No local project or request IDs."""
         with self._transaction() as db:
-            history = [_decode(*row) for row in db.execute(
-                'SELECT id, data FROM revisions WHERE project=? ORDER BY seq', (project_id,))]
-            if not history:
-                raise KeyError('Unknown project')
+            if revision_id is not None:
+                item = _detached_revision(_lookup(db, project_id, revision_id))
+                history = [item]
+                digests = dict.fromkeys(item['assets'].values())
+            else:
+                history = []
+                size = 0
+                for key, data in db.execute('SELECT id, data FROM revisions WHERE project=? ORDER BY seq', (project_id,)):
+                    size += len(data)
+                    if size > MAX_MANIFEST:
+                        raise ValueError('Project manifest exceeds size limit')
+                    history.append(_decode(key, data))
+                if not history:
+                    raise KeyError('Unknown project')
+                digests = sorted({d for r in history for d in r['assets'].values()})
             manifest = _json({'schema_version': 1, 'revisions': history})
             if len(manifest) > MAX_MANIFEST:
-                raise ValueError('Project manifest exceeds size limit')
+                raise ValueError('Manifest too large' if revision_id is not None else 'Project manifest exceeds size limit')
+            too_large = 'Bundle too large' if revision_id is not None else 'Bundle exceeds size limit'
             buf = io.BytesIO()
             with zipfile.ZipFile(buf, 'w') as archive:
                 archive.writestr('manifest.json', manifest)
-                for digest in sorted({d for r in history for d in r['assets'].values()}):
+                for digest in digests:
+                    row = db.execute('SELECT length(data) FROM assets WHERE digest=?', (digest,)).fetchone()
+                    if row and buf.tell() + row[0] > MAX_BUNDLE:
+                        raise ValueError(too_large)
                     archive.writestr('assets/' + digest, _blob(db, digest))
             if buf.tell() > MAX_BUNDLE:
-                raise ValueError('Bundle exceeds size limit')
+                raise ValueError(too_large)
             return buf.getvalue()
 
     def import_bundle(self, payload: bytes) -> dict:
