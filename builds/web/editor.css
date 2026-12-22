@@ -121,6 +121,9 @@ details div,#changes div {white-space:pre-line; font-size:13px; margin:12px 0}
 dialog {border:none; padding:24px; border-radius:16px; width:min(94vw,490px); color:inherit; box-shadow:0 16px 68px #16222335}
 dialog::backdrop {background:#13232655; backdrop-filter:blur(3px)}
 dialog h2 {font-size:19px; margin-bottom:14px}
+.analysis {margin-top:12px}
+.analysis button {flex:1}
+dialog.solver {width:min(95vw,880px)}
 dialog img,dialog canvas {width:100%; display:block; border-radius:8px; border:1px solid var(--line); margin-bottom:14px; touch-action:none; cursor:crosshair}
 dialog img {max-height:180px; object-fit:contain}
 dialog pre {white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px}

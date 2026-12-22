@@ -36,7 +36,7 @@ from cad_lib.features import GENERATOR, build
 
 BLANK = dict(schema_version=1, unit='mm', parts={}, instances={}, dimensions={})
 STATIC = {'index.html': 'text/html', 'editor.css': 'text/css',
-          'assembly.js': 'text/javascript',
+          'assembly.js': 'text/javascript', 'motion.js': 'text/javascript', 'stress.js': 'text/javascript',
           'editor.js': 'text/javascript', 'renderer.js': 'text/javascript'}
 
 
@@ -99,7 +99,7 @@ def make_server(root: Path, port=0, *, origin=None):
         if not proxy.hostname or proxy.username or origin != 'https://' + proxy.netloc:
             raise ValueError('Expected an HTTPS origin without a path')
     store = ProjectStore(root, generators=[GENERATOR])
-    for project in ('organizer', 'shelf'):
+    for project in ('organizer', 'shelf', 'beam'):
         path = ROOT / 'examples' / f'{project}.json'
         if path.is_file() and not store.history(project):
             example = build(json.loads(path.read_bytes()))
@@ -185,6 +185,15 @@ def make_server(root: Path, port=0, *, origin=None):
                 scene = _draft(store, project, data)
                 if path == '/api/preview':
                     return dict(design=scene.design, **scene.preview())
+                if path == '/api/motion':
+                    from builds.analysis.motion import calculate
+                    return calculate(scene, data['options'])
+                if path == '/api/stress':
+                    try:
+                        from builds.analysis.stress import calculate
+                    except ImportError as exc:
+                        raise ValueError('Stress unavailable. Install requirements-analysis.txt.') from exc
+                    return calculate(scene, data['options'])
                 if path == '/api/checks':
                     return _checks(scene)
                 if path == '/api/instructions':

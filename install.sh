@@ -10,11 +10,13 @@ mkdir -p "$PPP_HOME/scripts" "$PPP_HOME/data" "$PPP_HOME/runs" "$PPP_HOME/cad_li
 cp "$REPO_ROOT/scripts/"*.py "$PPP_HOME/scripts/"
 chmod +x "$PPP_HOME/scripts/"*.py
 cp "$REPO_ROOT/cad_lib/"*.py "$PPP_HOME/cad_lib/"
-mkdir -p "$PPP_HOME/builds/web" "$PPP_HOME/examples"
+mkdir -p "$PPP_HOME/builds/"{web,service,analysis} "$PPP_HOME/examples"
 cp "$REPO_ROOT/builds/"*.py "$PPP_HOME/builds/"
+cp "$REPO_ROOT/builds/service/"*.py "$PPP_HOME/builds/service/"
+cp "$REPO_ROOT/builds/analysis/"*.py "$PPP_HOME/builds/analysis/"
 cp "$REPO_ROOT/builds/web/"*.{html,css,js} "$PPP_HOME/builds/web/"
-cp "$REPO_ROOT/examples/"{organizer,shelf}.json "$PPP_HOME/examples/"
-cp "$REPO_ROOT/requirements-"{cad,builds}.txt "$PPP_HOME/"
+cp "$REPO_ROOT/examples/"{organizer,shelf,beam}.json "$PPP_HOME/examples/"
+cp "$REPO_ROOT/requirements-"{cad,builds,service,analysis}.txt "$PPP_HOME/"
 cp "$REPO_ROOT/data/"bambu_*_project_settings_template.json "$PPP_HOME/data/"
 cp "$REPO_ROOT/data/BambuStudio-LICENSE.txt" "$REPO_ROOT/data/BambuStudio-NOTICE.md" "$PPP_HOME/data/"
 
