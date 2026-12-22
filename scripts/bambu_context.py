@@ -195,7 +195,7 @@ def _dimensions(path: Optional[Path], printer: Optional[str], material: Optional
             profile = bambu_printers.printer_from_model(entry["printer"])
             if not profile or profile.key != printer:
                 return False
-        if entry.get("material") and entry["material"].strip().lower() != material:
+        if entry.get("material") and bambu_measurements.material_key(entry["material"]) != material:
             return False
         return entry.get("nozzle_mm") is None or bambu_printers.normalize_nozzle(entry["nozzle_mm"]) == nozzle
 
@@ -221,7 +221,7 @@ def snapshot(*, target: Optional[str] = None, material: Optional[str] = None,
     selected = _target(registry, target)
     printer = selected["printer"] if selected else None
     nozzle = selected["nozzle_mm"] if selected else None
-    material = material.strip().lower() if material else None
+    material = bambu_measurements.material_key(material) if material else None
     status = _status(live, host, status_file)
     reconcile = bool(printer and status["source"] != "not_requested" and status["observed_printer"] != printer)
     spools = _filament(selected["printer_id"] if selected else None, {} if reconcile else status)
@@ -243,7 +243,7 @@ def snapshot(*, target: Optional[str] = None, material: Optional[str] = None,
 
 # Only controlled vocabulary, never user labels, notes, paths or error messages.
 _MATERIALS = {key: key.upper() for key in bambu_hms.MATERIAL_DRYING_PROFILES}
-_MATERIALS.update({s["material"].lower(): s["material"] for s in bambu_spools.SPOOL_CATALOG.values()})
+_MATERIALS.update({bambu_measurements.material_key(s["material"]): s["material"] for s in bambu_spools.SPOOL_CATALOG.values()})
 _COLORS = {"#FFFDD0": "Cream", "#FFFFF0": "Ivory", "#F5F5DC": "Beige", "#FFA500": "Orange"}
 _COLORS.update({s["hex"]: s["name"] for s in bambu_spools.SPOOL_CATALOG.values()})
 _DIMENSIONS = ("clearance", "diameter", "width", "height", "depth", "thickness", "puck_diameter",
@@ -293,7 +293,7 @@ def _palette(stock: dict, today: str) -> List[dict]:
             source = item["remain_source"]
         rows.append({
             "id": f"spool-{len(rows) + 1}", "location": "loaded" if loaded else item["location"],
-            "material": _MATERIALS.get(str(item.get("material")).lower()),
+            "material": _MATERIALS.get(bambu_measurements.material_key(str(item.get("material")))),
             "color": _COLORS.get(item["hex"]), "hex": item["hex"],
             "qty": 1 if loaded else item["qty"], "grams": item.get("remain_grams"),
             "source": source, "confidence": item["confidence"] if loaded else "confirm",
@@ -375,7 +375,8 @@ def _brief(reading: dict, args: argparse.Namespace) -> dict:
         ]
         fixes = set()
         for entry in reading["print_log"]["entries"]:
-            if not material or material.lower() not in [str(m).lower() for m in entry.get("materials") or []]:
+            variants = (bambu_measurements.material_key(str(m)) for m in entry.get("materials") or [])
+            if not material or reading["material"] not in variants:
                 continue
             if entry.get("nozzle_mm") and str(entry["nozzle_mm"]) != nozzle:
                 continue

@@ -291,6 +291,11 @@ def list_measurements(ledger_path: Path) -> Dict[str, Any]:
     }
 
 
+def material_key(material: str) -> str:
+    """Match spool labels to preset keys without dropping the material variant."""
+    return "-".join(material.lower().split())
+
+
 def _history_key(printer: str, material: str, nozzle_mm: float, start_mm: float) -> str:
     return f"{printer.strip().lower()}|{material.strip().lower()}|{round(float(nozzle_mm), 2):.2f}|{round(float(start_mm), 3):.3f}"
 
@@ -306,10 +311,11 @@ def confirm_measurement(
 ) -> Dict[str, Any]:
     """Confirm a provisional fit measurement after a printed fit test and store empirical calibration."""
     existing = get_measurement(ledger_path, name)
+    material = material_key(material)
     started_at = float(existing["value_mm"])
     chosen = round(float(chosen_mm), 4)
     prior_how = str(existing.get("how", "")).rstrip(", ")
-    suffix = f"confirmed by printed fit test on {printer} in {material.lower()} ({nozzle_mm:g}mm nozzle)"
+    suffix = f"confirmed by printed fit test on {printer} in {material} ({nozzle_mm:g}mm nozzle)"
     new_how = f"{prior_how}; {suffix}" if prior_how else suffix
 
     updated = record_measurement(
@@ -329,7 +335,7 @@ def confirm_measurement(
     key = _history_key(printer, material, nozzle_mm, started_at)
     entries[key] = {
         "printer": printer.strip(),
-        "material": material.strip().lower(),
+        "material": material,
         "nozzle_mm": round(float(nozzle_mm), 3),
         "start_mm": round(started_at, 4),
         "confirmed_mm": chosen,
@@ -351,9 +357,14 @@ def suggest_clearance(
     """Look up whether an earlier fit test on this printer/material/nozzle empirically calibrated start_mm."""
     hpath = history_path or DEFAULT_HISTORY_PATH
     hist = _load_json_dict(hpath, {"schema_version": "1.0", "entries": {}})
-    key = _history_key(printer, material, nozzle_mm, start_mm)
-    entry = (hist.get("entries") or {}).get(key)
-    if entry is None:
+    entries = hist.get("entries") or {}
+    preset = material_key(material)
+    # Older ledgers used the literal label, including spaces.
+    for label in (preset, material, preset.replace("-", " ")):
+        entry = entries.get(_history_key(printer, label, nozzle_mm, start_mm))
+        if entry is not None:
+            break
+    else:
         return {
             "found": False,
             "start_mm": round(float(start_mm), 4),
