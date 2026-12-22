@@ -17,7 +17,6 @@ import sys
 import tempfile
 import threading
 import webbrowser
-from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -280,7 +279,11 @@ _VIEWER_HTML = """<!doctype html>
 const canvas = document.getElementById('gl');
 const gl = canvas.getContext('webgl2', { antialias: true });
 if (!gl) { document.getElementById('meta').textContent = 'WebGL2 not available in this browser.'; }
+"""
 
+# Shared with the native project editor, without requiring its optional runtime here.
+WEBGL_PROGRAM = """
+function meshProgram(gl) {
 const VS = `#version 300 es
 in vec3 aPos; in vec3 aNrm; in vec3 aCol;
 uniform mat4 uMVP;
@@ -294,6 +297,7 @@ precision highp float;
 in vec3 vPos; in vec3 vNrm; in vec3 vCol;
 uniform int uCutAxis; uniform float uCutVal;
 uniform vec3 uPinPos; uniform int uHasPin;
+uniform vec3 uEye;
 out vec4 frag;
 void main() {
   if (uCutAxis == 0 && vPos.x > uCutVal) discard;
@@ -303,13 +307,15 @@ void main() {
   vec3 L2 = normalize(vec3(-0.55, 0.45, 0.35));
   vec3 n = normalize(vNrm);
   if (!gl_FrontFacing) n = -n;
-  float diff = 0.32 + 0.56 * max(dot(n, L1), 0.0) + 0.18 * max(dot(n, L2), 0.0);
+  float diff = 0.60 + 0.57 * max(dot(n, L1), 0.0) + 0.24 * max(dot(n, L2), 0.0);
+  float rim = pow(1.0 - clamp(dot(n, uEye), 0.0, 1.0), 3.0);
+  float sheen = pow(max(dot(n, normalize(L1 + uEye)), 0.0), 18.0);
   vec3 base = gl_FrontFacing ? vCol : vec3(0.78, 0.48, 0.34);
   if (uHasPin == 1 && distance(vPos, uPinPos) < 2.2) {
     base = vec3(1.0, 0.25, 0.25);
     diff = 1.0;
   }
-  frag = vec4(base * diff, 1.0);
+  frag = vec4(base * diff + 0.12 * rim + 0.18 * sheen, 1.0);
 }`;
 
 function compile(type, src) {
@@ -321,6 +327,12 @@ const prog = gl.createProgram();
 gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS));
 gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
 gl.linkProgram(prog);
+return prog;
+}
+"""
+
+_VIEWER_HTML += WEBGL_PROGRAM + """
+const prog = meshProgram(gl);
 
 let vao = null, vbos = [], vertCount = 0;
 const CSRF_TOKEN = __PPP_CSRF_TOKEN__;
@@ -411,6 +423,7 @@ function draw() {
 
   gl.useProgram(prog);
   gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'uMVP'), false, mvp);
+  gl.uniform3f(gl.getUniformLocation(prog, 'uEye'), (ex-tgt[0])/dist, (ey-tgt[1])/dist, (ez-tgt[2])/dist);
   gl.uniform1i(gl.getUniformLocation(prog, 'uCutAxis'), cutAxis);
   gl.uniform1f(gl.getUniformLocation(prog, 'uCutVal'), cutVal);
   gl.uniform1i(gl.getUniformLocation(prog, 'uHasPin'), activePin ? 1 : 0);
@@ -609,16 +622,7 @@ def _receipt_inspect_kwargs(
         if hw_ids:
             kwargs["hardware"] = hw_ids
 
-    accepted_list = rcpt.get("accepted_findings")
-    if isinstance(accepted_list, list):
-        counts = Counter(
-            str(item["rule"]).strip()
-            for item in accepted_list
-            if isinstance(item, dict) and item.get("rule")
-        )
-        if counts:
-            kwargs["accepted"] = dict(counts)
-
+    # Acceptance belongs only to the exact saved mesh and target, never to a rebuild.
     return kwargs
 
 
@@ -682,7 +686,8 @@ def build_viewer_state(
             effective_material = str(inspect_defaults.get("material") or effective_material)
             effective_printer = inspect_defaults.get("printer")
             effective_nozzle = inspect_defaults.get("nozzle_mm")
-            if printer_ok and nozzle_ok and material_ok:
+            if (printer_ok and nozzle_ok and material_ok
+                    and loaded_rcpt.get("input_sha256") == bambu_cad_preview.sha256_file(model_path)):
                 findings = loaded_rcpt.get("findings") or []
                 use_saved_receipt = True
 
@@ -773,6 +778,9 @@ def make_viewer_server(state: Dict[str, Any], host: str = "127.0.0.1", port: int
         def do_POST(self) -> None:  # noqa: N802
             if not self._valid_local_host():
                 self._send_json(403, {"error": "Forbidden host header"})
+                return
+            if self.headers.get("Origin") not in (None, "http://" + self.headers.get("Host", "")):
+                self._send_json(403, {"error": "Forbidden origin"})
                 return
             if self.path != "/api/rebuild":
                 self._send_json(404, {"error": "not found"})
