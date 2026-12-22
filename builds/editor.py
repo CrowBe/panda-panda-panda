@@ -99,7 +99,7 @@ def make_server(root: Path, port=0, *, origin=None):
         if not proxy.hostname or proxy.username or origin != 'https://' + proxy.netloc:
             raise ValueError('Expected an HTTPS origin without a path')
     store = ProjectStore(root, generators=[GENERATOR])
-    for project in ('organizer', 'shelf', 'beam'):
+    for project in ('organizer', 'hinged', 'shelf', 'beam'):
         path = ROOT / 'examples' / f'{project}.json'
         if path.is_file() and not store.history(project):
             example = build(json.loads(path.read_bytes()))
