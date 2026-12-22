@@ -5,6 +5,7 @@ from graphlib import CycleError, TopologicalSorter
 from io import BytesIO
 from math import ceil, dist, hypot
 
+from cad_lib.features import _transform
 from scripts.bambu_measurements import ISO_FASTENERS
 
 
@@ -137,7 +138,9 @@ def instructions(scene, *, plates=None, workshop=None):
         if name in sliders:
             slider = sliders[name]
             sign = 1 if slider['limits'][1] > 0 else -1
-            direction = [sign * v for v in slider.get('axis', [0, 0, 1])]
+            parent = design['instances'][slider['parent']]
+            rotation = _transform([0]*3, parent.get('rotate', [0]*3))[:3, :3]
+            direction = sign * (rotation @ slider.get('axis', [0, 0, 1]))
         scale = spread / (hypot(*direction) or 1)
         frames[name] = dict(at=list(map(mm, pose.get('at', [0]*3))), rotate=pose.get('rotate', [0]*3),
                             offset_mm=[float(v * scale) for v in direction])
