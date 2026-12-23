@@ -36,19 +36,56 @@ import bambu_slice_gate  # noqa: E402
 THUMBNAIL_BLOCKER = "missing Metadata/plate_1.png"
 
 
-def _box(path: Path, dx: float, dy: float, dz: float) -> str:
-    hx, hy = dx / 2.0, dy / 2.0
-    v = [(-hx, -hy, 0.0), (hx, -hy, 0.0), (hx, hy, 0.0), (-hx, hy, 0.0), (-hx, -hy, dz), (hx, -hy, dz), (hx, hy, dz), (-hx, hy, dz)]
+def _box_tris(x0: float, y0: float, z0: float, x1: float, y1: float, z1: float) -> List[str]:
+    v = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0), (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
     tris = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4), (2, 3, 7), (2, 7, 6), (0, 4, 7), (0, 7, 3), (1, 2, 6), (1, 6, 5)]
-    lines = ["solid box"]
+    lines: List[str] = []
     for tri in tris:
         lines += ["  facet normal 0 0 1", "    outer loop", *(f"      vertex {v[i][0]} {v[i][1]} {v[i][2]}" for i in tri), "    endloop", "  endfacet"]
-    path.write_text("\n".join(lines + ["endsolid box"]) + "\n", encoding="utf-8")
+    return lines
+
+
+def _box(path: Path, dx: float, dy: float, dz: float) -> str:
+    hx, hy = dx / 2.0, dy / 2.0
+    lines = ["solid box", *_box_tris(-hx, -hy, 0.0, hx, hy, dz), "endsolid box"]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path.name
 
 
-def _grid_manifest(folder: Path, slots: List[int], x0: float = 60.0, y0: float = 40.0, cols: int = 6, **extra: Any) -> Path:
-    part = _box(folder / "part.stl", 14.0, 10.0, 3.0)
+def _overhang_part(path: Path) -> str:
+    """Watertight manifold inverted-L prism (10x10x10 mm) so Bambu Studio generates real support toolpaths."""
+    poly = [(-5.0, 0.0), (-1.0, 0.0), (-1.0, 6.0), (5.0, 6.0), (5.0, 10.0), (-5.0, 10.0)]
+    y0, y1 = -5.0, 5.0
+    front = [(x, y0, z) for x, z in poly]
+    back = [(x, y1, z) for x, z in poly]
+    tris = []
+    # Front (Y=-5, outward -Y) and back (Y=+5, outward +Y) caps decomposed into 4 triangles.
+    for a, b, c in ((0, 1, 2), (0, 2, 5), (2, 3, 4), (2, 4, 5)):
+        tris.append((front[a], front[b], front[c]))
+        tris.append((back[a], back[c], back[b]))
+    n = len(poly)
+    for i in range(n):
+        j = (i + 1) % n
+        tris.append((front[i], back[i], back[j]))
+        tris.append((front[i], back[j], front[j]))
+    lines = ["solid overhang"]
+    for a, b, c in tris:
+        lines += ["  facet normal 0 0 1", "    outer loop", *(f"      vertex {p[0]} {p[1]} {p[2]}" for p in (a, b, c)), "    endloop", "  endfacet"]
+    lines.append("endsolid overhang")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path.name
+
+
+def _grid_manifest(
+    folder: Path,
+    slots: List[int],
+    x0: float = 60.0,
+    y0: float = 40.0,
+    cols: int = 6,
+    part_size: tuple = (14.0, 10.0, 3.0),
+    **extra: Any,
+) -> Path:
+    part = _box(folder / "part.stl", *part_size)
     objects = [
         {
             "name": f"slot{slot}",
@@ -111,6 +148,12 @@ CASES: List[Dict[str, Any]] = [
     {"name": "x1c auto-arrange 4 colors", "printer": "x1c", "slots": [1, 2, 3, 4], "auto_arrange": True, "overlap_inputs": True},
     {"name": "p1s petg-hf material", "printer": "p1s", "slots": [1, 2], "material": "petg-hf", "expect_material_type": "PETG", "expect_nozzle_temp": "245"},
     {"name": "h2d_pro petg-hf 2 nozzles", "printer": "h2d_pro", "slots": [1, 5], "filament_nozzles": "1:R,5:L", "material": "petg-hf", "expect_material_type": "PETG", "expect_nozzle_temp": "245", "min_groups": 2},
+    {"name": "x2d main only x=10", "printer": "x2d", "slots": [1], "x0": 10.0, "y0": 100.0, "part_size": (10.0, 10.0, 4.0), "filament_nozzles": "1:M"},
+    {"name": "x2d 2 nozzles", "printer": "x2d", "slots": [1, 5], "filament_nozzles": "1:M,5:A", "min_groups": 2},
+    {"name": "x2d hueforge 0.08", "printer": "x2d", "slots": [1, 2, 3, 4], "filament_nozzles": "M,M,M,M", "mode": "hueforge"},
+    {"name": "x2d tower brim at 20.5", "printer": "x2d", "slots": [1, 5], "x0": 80.0, "y0": 60.0, "filament_nozzles": "1:M,5:A", "project_overrides": {"wipe_tower_x": ["23.5"], "wipe_tower_y": ["200"], "prime_tower_width": "35", "prime_tower_brim_width": "3"}, "min_groups": 2},
+    {"name": "x2d aux supports auto-arrange", "printer": "x2d", "slots": [1], "x0": 10.0, "y0": 100.0, "overhang_part": True, "filament_nozzles": "1:M,5:A", "project_overrides": {"enable_support": "1", "support_filament": "5"}, "auto_arrange": True, "min_groups": 2},
+    {"name": "x2d petg-hf 2 nozzles", "printer": "x2d", "slots": [1, 5], "filament_nozzles": "1:M,5:A", "material": "petg-hf", "expect_material_type": "PETG", "expect_nozzle_temp": "245", "min_groups": 2},
 ]
 
 
@@ -130,8 +173,30 @@ def run_case(case: Dict[str, Any], studio: Path, workdir: Path) -> Dict[str, Any
         ]
         manifest = folder / "manifest.json"
         manifest.write_text(json.dumps({"objects": objects}), encoding="utf-8")
+    elif case.get("overhang_part"):
+        part = _overhang_part(folder / "part.stl")
+        objects = [
+            {
+                "name": f"slot{slot}",
+                "transform": f"1 0 0 0 1 0 0 0 1 {case.get('x0', 60.0)} {case.get('y0', 40.0)} 0",
+                "parts": [{"name": f"slot{slot}", "source": part, "extruder": slot}],
+            }
+            for slot in case["slots"]
+        ]
+        extra = {k: case[k] for k in ("project_overrides",) if k in case}
+        manifest = folder / "manifest.json"
+        manifest.write_text(json.dumps({"objects": objects, **extra}), encoding="utf-8")
     else:
-        manifest = _grid_manifest(folder, case["slots"], x0=case.get("x0", 60.0), cols=case.get("cols", 6))
+        extra = {k: case[k] for k in ("project_overrides",) if k in case}
+        manifest = _grid_manifest(
+            folder,
+            case["slots"],
+            x0=case.get("x0", 60.0),
+            y0=case.get("y0", 40.0),
+            cols=case.get("cols", 6),
+            part_size=case.get("part_size", (14.0, 10.0, 3.0)),
+            **extra,
+        )
     plate = folder / "plate.3mf"
     status = _ultimate_status() if case.get("ams_status") == "ultimate" else None
     result: Dict[str, Any] = {"case": case["name"]}
@@ -151,11 +216,13 @@ def run_case(case: Dict[str, Any], studio: Path, workdir: Path) -> Dict[str, Any
     except ValueError as exc:
         return {**result, "ok": False, "detail": f"pack refused: {exc}"}
     audit = bambu_3mf_pack.audit_3mf(plate)
-    subprocess.run(
-        [sys.executable, str(SCRIPTS / "bambu_cad_preview.py"), "inspect", "--input", str(plate), "--no-render",
-         "--profile", "simple-block", "--receipt", str(folder / "cad-preview-receipt.json")],
-        capture_output=True, check=False,
-    )
+    cad_cmd = [
+        sys.executable, str(SCRIPTS / "bambu_cad_preview.py"), "inspect", "--input", str(plate), "--no-render",
+        "--profile", "simple-block", "--receipt", str(folder / "cad-preview-receipt.json"),
+    ]
+    if case.get("overhang_part"):
+        cad_cmd += ["--accept", "overhang=1"]
+    subprocess.run(cad_cmd, capture_output=True, check=False)
     proc = subprocess.run(
         [sys.executable, str(SCRIPTS / "bambu_slice_gate.py"), "slice", "--input", str(plate), "--outputdir", str(folder / "out"),
          "--bambu-studio", str(studio), "--cad-receipt", str(folder / "cad-preview-receipt.json"), "--allow-no-png-ci"],

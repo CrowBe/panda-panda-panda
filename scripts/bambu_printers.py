@@ -26,7 +26,7 @@ class Nozzle(NamedTuple):
     """One physical nozzle of a printer."""
 
     extruder: int  # 1-based id Bambu Studio uses in filament_map / filament_maps
-    label: str  # "main", "left", or "right"
+    label: str  # "main", "auxiliary", "left", or "right"
     device_id: int  # extruder id the printer reports in each AMS unit's `info` bits
     x_range: Tuple[float, float]  # bed X span this nozzle can reach, in mm
     max_z: float  # printable height for this nozzle, in mm
@@ -194,6 +194,17 @@ _H2DP_PRESETS = frozenset(
         "0.20mm Balanced Strength @BBL H2DP",
         "0.20mm Standard @BBL H2DP",
         "0.24mm Standard @BBL H2DP",
+    }
+)
+_X2D_PRESETS = frozenset(
+    {
+        "0.08mm High Quality @BBL X2D",
+        "0.12mm High Quality @BBL X2D",
+        "0.16mm High Quality @BBL X2D",
+        "0.16mm Standard @BBL X2D",
+        "0.20mm High Quality @BBL X2D",
+        "0.20mm Standard @BBL X2D",
+        "0.24mm Standard @BBL X2D",
     }
 )
 
@@ -446,6 +457,33 @@ PRINTERS: Dict[str, PrinterProfile] = {
         default_center=(99.0, 160.0),
         prime_tower_defaults=(212.52, 249.128, 60.0),
         max_nozzle_temp_c=350,
+        max_bed_temp_c=120,
+        max_chamber_temp_c=65,
+    ),
+    # Dual nozzle: the main (Direct Drive) nozzle covers the full 256 mm width up to 260 mm tall (Bambu's
+    # published spec; Studio's preset lists 261 mm), while the auxiliary (Bowden) nozzle reaches X 20.5-256 mm
+    # and tops out at 256 mm (extruder_printable_area / extruder_printable_height in Bambu Studio).
+    "x2d": PrinterProfile(
+        key="x2d",
+        name="Bambu Lab X2D",
+        model_ids=("N6",),
+        presets=_X2D_PRESETS,
+        default_presets={
+            "hueforge": "0.08mm High Quality @BBL X2D",
+            "art": "0.24mm Standard @BBL X2D",
+            "functional": "0.24mm Standard @BBL X2D",
+        },
+        bed_mm=(256.0, 256.0, 260.0),
+        nozzles=(
+            Nozzle(extruder=1, label="main", device_id=1, x_range=(0.0, 256.0), max_z=260.0),
+            Nozzle(extruder=2, label="auxiliary", device_id=0, x_range=(20.5, 256.0), max_z=256.0),
+        ),
+        template_name="bambu_x2d_project_settings_template.json",
+        template_filaments=8,
+        max_ams_ht=8,
+        default_center=(76.8, 128.0),
+        prime_tower_defaults=(164.864, 183.0, 60.0),
+        max_nozzle_temp_c=300,
         max_bed_temp_c=120,
         max_chamber_temp_c=65,
     ),
@@ -729,10 +767,13 @@ def template_path(printer: PrinterProfile) -> Path:
 
 
 def nozzle_for(printer: PrinterProfile, ref: Any) -> Nozzle:
-    """Resolve a nozzle from its label ('left', 'R'), or its Bambu Studio extruder id (1, '2')."""
+    """Resolve a nozzle from its label ('left', 'R', 'main', 'aux'), or its Bambu Studio extruder id (1, '2')."""
     text = str(ref).strip().lower()
     for nozzle in printer.nozzles:
-        if text in (nozzle.label, nozzle.label[:1], str(nozzle.extruder)):
+        aliases = (nozzle.label, nozzle.label[:1], str(nozzle.extruder))
+        if nozzle.label == "auxiliary":
+            aliases += ("aux",)
+        if text in aliases:
             return nozzle
     choices = ", ".join(f"{n.label} ({n.extruder})" for n in printer.nozzles)
     raise ValueError(f"Unknown nozzle {ref!r} for {printer.name}; expected one of: {choices}")
