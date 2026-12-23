@@ -1,4 +1,4 @@
-# Printer Profiles: 11 Bambu Lab Printers
+# Printer Profiles: 12 Bambu Lab Printers
 
 Every script takes the target printer from `--printer`, then the plate manifest's `"printer"` key, then `$PANDA_PRINTER`, then defaults to `p2s`. `bambu_printers.py` prints the profiles and hardware capabilities (`bed_exclude_zones`, `enclosed`, `camera_protocol`, `max_temps_c`) the scripts use:
 
@@ -19,6 +19,7 @@ python3 "$SCRIPTS_ROOT/bambu_printers.py" --printer x1c
 | Bambu Lab H2D | `h2d` | `350 x 320 x 325` | none | 2 (L `0-325` Z `320`, R `25-350` Z `325`) | 24 + 2 | `@BBL H2D` | `O1D` |
 | Bambu Lab H2D Pro | `h2d_pro` (`h2dpro`) | `350 x 320 x 325` | none | 2 (L `0-325` Z `320`, R `25-350` Z `325`) | 24 + 2 | `@BBL H2DP` | `O1E` |
 | Bambu Lab H2C | `h2c` | `330 x 320 x 325` | none | 2 (L `0-325` Z `320`, R `25-330` Z `325`, 6 Vortek) | 24 + 2 | `@BBL H2C` (0.2/0.4/0.6/0.8) | `O1C2` |
+| Bambu Lab X2D | `x2d` | `256 x 256 x 260` | none | 2 (M `0-256` Z `260`, A `20.5-256` Z `256`) | 24 + 2 | `@BBL X2D` | `N6` |
 
 A packed `.3mf` records its printer, so `audit`, `bambu_cad_preview.py inspect`, and `bambu_slice_gate.py` read it from the file. Only `pack` and `bambu_preflight.py status` need to be told (and `status` detects it when the printer announces its model on the LAN).
 
@@ -34,6 +35,14 @@ Single-nozzle open-frame bed-slingers with AMS lite (4 slots + 1 external): `256
 
 - **H2S**: single-nozzle `340 x 320 x 340 mm` enclosed H-series (`O1S`, `@BBL H2S` presets, default center `170, 160`, up to 4 AMS 2 Pro + 4 AMS HT + 1 external).
 - **H2D Pro**: dual-nozzle enterprise H2D (`O1E`, `@BBL H2DP` presets) following every H2D rule below (`X 25-325 mm, Z 320 mm` shared reach, `extruder_nozzle_slot=["0", "1"]`).
+
+## X2D (`x2d`)
+
+Dual-nozzle enclosed CoreXY (`N6`, `256 x 256 mm` plate, `300 C` hotend, `120 C` bed, `65 C` active chamber) with asymmetric nozzle reach:
+
+1. **Main vs auxiliary reach.** The main (Direct Drive) nozzle covers the full width `X 0-256 mm` up to `Z 260 mm` (capped to Bambu's published 260 mm spec rather than Studio's 261 mm); the auxiliary (Bowden) nozzle reaches `X 20.5-256 mm` and `Z 256 mm`. Any plate using the auxiliary nozzle (including auxiliary support/interface filaments and the prime tower brim) must stay within `X 20.5-256 mm` and `Z 256 mm`; a main-only plate can use `X 0-20.5 mm`.
+2. **Pinning nozzles.** Pass `--filament-nozzles "1:main,5:aux"` (or `1:M,5:A`, `M,M,A,A`) when offline. `audit` blocks pinned objects, auxiliary supports, or prime tower brims that cross `X = 20.5 mm`, and `auto-layout` / `--auto-arrange` shifts both parts and the prime tower into shared reach.
+3. **Presets and Prime Tower.** Uses `@BBL X2D` 0.4 mm presets (`0.08mm High Quality` for HueForge, `0.24mm Standard` for art/functional). Because most X2D presets use a 60 mm wide prime tower with an 8 mm rib and 3 mm auto-brim, the bundled template parks the Prime Tower at `(164.864, 183)` so it fits inside the 256 mm plate depth.
 
 ## H2D rules
 
