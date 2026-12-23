@@ -1020,12 +1020,39 @@ def _extract_object_bboxes_from_3mf(zf: zipfile.ZipFile) -> Tuple[List[Dict[str,
     return bboxes, unresolved
 
 
-def max_filaments_per_layer(bands: Sequence[Tuple[float, float, FrozenSet[int]]]) -> int:
+def _support_slots(proj: Mapping[str, Any], objects: Sequence[Mapping[str, Any]]) -> set[int]:
+    """Explicit support and interface slots, including per-object overrides. Zero follows the model."""
+    slots = set()
+    for metadata in objects or [{}]:
+        enabled = metadata.get("enable_support", proj.get("enable_support"))
+        raft = metadata.get("raft_layers", proj.get("raft_layers"))
+        if str(enabled).strip().lower() not in ("1", "true") and _first_float(raft, 0) <= 0:
+            continue
+        for key in ("support_filament", "support_interface_filament"):
+            value = str(metadata.get(key, proj.get(key, 0))).strip()
+            if not value.isdecimal():
+                raise ValueError(f"Invalid {key}={value!r}; use 0 (automatic) or a filament slot number.")
+            slot = int(value)
+            if slot:
+                slots.add(slot)
+    return slots
+
+
+def _object_metadata(obj: ET.Element) -> Dict[str, str]:
+    return {m.attrib["key"]: m.get("value", "") for m in obj.findall("metadata") if "key" in m.attrib}
+
+
+def max_filaments_per_layer(
+    bands: Sequence[Tuple[float, float, FrozenSet[int]]], support_slots: Optional[set[int]] = None
+) -> int:
     """Most filaments printing at any one height, from (z_min, z_max, filaments) per part.
 
     Bambu Studio sizes the prime tower by the filament changes of its busiest layer, so a HueForge stack (one
     color band above the next) needs a far smaller tower than the same colors printed side by side.
     """
+    # Until sliced, allow for support material alongside the busiest model layer.
+    if support_slots:
+        bands = [(lo, hi, slots | support_slots) for lo, hi, slots in bands]
     heights = sorted({z for lo, hi, _ in bands for z in (lo, hi)})
     best = 0
     for lo_z, hi_z in zip(heights, heights[1:]):
@@ -1178,18 +1205,23 @@ def _overlaps_exclude_zone(box: Mapping[str, float], zone: Tuple[float, float, f
     return box["x_min"] < zx1 - 1e-6 and box["x_max"] > zx0 + 1e-6 and box["y_min"] < zy1 - 1e-6 and box["y_max"] > zy0 + 1e-6
 
 
-def _fit_prime_tower(proj: Dict[str, Any], printer: bambu_printers.PrinterProfile, filaments: int) -> Optional[str]:
+def _fit_prime_tower(
+    proj: Dict[str, Any], printer: bambu_printers.PrinterProfile, filaments: int, nozzles: Sequence[int] = ()
+) -> Optional[str]:
     """Keep the prime tower inside the printable area and outside bed exclusion zones."""
     box = _extract_prime_tower_bbox(proj, printer, filaments)
     if box is None:
         return None
     base_box = _extract_prime_tower_bbox(proj, printer)
     bed_x, bed_y, _ = printer.bed_mm
+    reach = bambu_printers.reach(printer, nozzles)
+    x_min, x_max = reach["x_min"], reach["x_max"]
     margin = 2.0
-    overhangs_low = box["x_min"] < BED_MIN_XY or box["y_min"] < BED_MIN_XY
-    overhangs_high = box["x_max"] > bed_x - margin or box["y_max"] > bed_y - margin
+    overhangs_low = box["x_min"] < x_min or box["y_min"] < BED_MIN_XY
+    overhangs_high = box["x_max"] > x_max - margin or box["y_max"] > bed_y - margin
     hits_exclude = any(_overlaps_exclude_zone(box, z) for z in printer.bed_exclude_zones)
-    if box == base_box and not overhangs_low and not hits_exclude and box["x_max"] <= bed_x + 1.0 and box["y_max"] <= bed_y + 1.0:
+    x_limit = x_max if printer.is_multi_nozzle else bed_x + 1.0
+    if box == base_box and not overhangs_low and not hits_exclude and box["x_max"] <= x_limit and box["y_max"] <= bed_y + 1.0:
         return None  # the tower does not grow past the template footprint and fits on the plate
     if not overhangs_low and not overhangs_high and not hits_exclude:
         return None
@@ -1204,15 +1236,15 @@ def _fit_prime_tower(proj: Dict[str, Any], printer: bambu_printers.PrinterProfil
     y_plus = box["y_max"] - ty
     footprint_w = brim + x_plus
     footprint_h = brim + y_plus
-    if footprint_w > bed_x or footprint_h > bed_y:
+    if footprint_w > x_max - x_min or footprint_h > bed_y:
         raise ValueError(
             f"Prime tower footprint ({footprint_w:.1f}x{footprint_h:.1f}mm) for {filaments} filaments on one layer "
-            f"exceeds the {printer.bed_label} plate."
+            f"exceeds the {printer.bed_label} plate's nozzle reach (X {x_min:g}-{x_max:g}mm)."
         )
-    min_tx = BED_MIN_XY + brim
-    max_tx = bed_x - margin - x_plus
+    min_tx = x_min + brim
+    max_tx = x_max - margin - x_plus
     if max_tx < min_tx:
-        max_tx = bed_x - x_plus
+        max_tx = x_max - x_plus
     min_ty = BED_MIN_XY + brim
     max_ty = bed_y - margin - y_plus
     if max_ty < min_ty:
@@ -1442,10 +1474,12 @@ def audit_3mf(
 
         # 3. Parent <object> extruder metadata + multi-color detection
         extruders_used = set()
+        object_settings = []
         if ms_root is not None:
             for obj in ms_root.findall("object"):
                 oid = obj.attrib.get("id", "?")
-                obj_meta = {m.attrib.get("key"): m.attrib.get("value") for m in obj.findall("metadata") if "key" in m.attrib}
+                obj_meta = _object_metadata(obj)
+                object_settings.append(obj_meta)
                 if "extruder" not in obj_meta or not str(obj_meta["extruder"]).strip():
                     errors.append(
                         f"Object id={oid} ({obj_meta.get('name', 'unnamed')}) is missing parent <metadata key='extruder'/>; "
@@ -1469,10 +1503,14 @@ def audit_3mf(
                         if code in PAINT_CODE_TO_SLOT:
                             painted_slots.add(PAINT_CODE_TO_SLOT[code])
 
-        is_multicolor = has_paint_color or len(extruders_used) > 1
-
         # 3b. Filament slot bounds + multi-nozzle mapping: every used slot must exist in the project palette.
-        filaments_used = sorted({int(e) for e in extruders_used if str(e).isdigit()} | painted_slots)
+        try:
+            support_slots = _support_slots(proj, object_settings)
+        except ValueError as exc:
+            errors.append(str(exc))
+            support_slots = set()
+        filaments_used = sorted({int(e) for e in extruders_used if str(e).isdigit()} | painted_slots | support_slots)
+        is_multicolor = has_paint_color or len(filaments_used) > 1
         proj_colors = proj.get("filament_colour") if isinstance(proj.get("filament_colour"), list) else []
         if proj_colors:
             out_of_palette = [s for s in filaments_used if s < 1 or s > len(proj_colors)]
@@ -1640,10 +1678,20 @@ def audit_3mf(
         # Errors use the tower footprint the audit always used; the larger tower Bambu Studio grows for several
         # filaments on one layer comes from an estimate that errs large, so reaching into it only warns.
         prime_tower_bbox = _extract_prime_tower_bbox(proj, profile)
-        tower_filaments = max_filaments_per_layer(_part_layer_bands(zf, ms_root)) if is_multicolor else 0
+        tower_filaments = max_filaments_per_layer(_part_layer_bands(zf, ms_root), support_slots) if is_multicolor else 0
         grown_tower = _extract_prime_tower_bbox(proj, profile, tower_filaments) if tower_filaments > 1 else None
         if grown_tower == prime_tower_bbox:
             grown_tower = None
+        if profile.is_multi_nozzle and is_multicolor:
+            reach = pinned_reach or shared_reach
+            for box, label in ((prime_tower_bbox, "Prime tower (+brim)"), (grown_tower, "Prime tower estimate")):
+                if box and (box["x_min"] < reach["x_min"] or box["x_max"] > reach["x_max"]):
+                    report = errors if pinned_reach and box is prime_tower_bbox else warnings
+                    report.append(
+                        f"{label} X=[{box['x_min']}..{box['x_max']}] is outside nozzle reach "
+                        f"(X {reach['x_min']:g}-{reach['x_max']:g}mm); move the tower or check nozzle assignments."
+                    )
+                    break
         # Official H2D/H2C templates park wipe_tower_y at 249.128, which lands at 320.13 under the 3mm auto-brim
         # estimate; allow a 1mm upper-edge brim tolerance while always blocking negative coordinates or real overhang.
         if prime_tower_bbox is not None and (
@@ -2389,26 +2437,21 @@ def auto_layout_3mf(
         # Determine multi-color state, busiest layer, and pinned nozzles for domain/tower reservation.
         bands = _part_layer_bands(zin, ms_root)
         all_slots = set().union(*(s for _, _, s in bands)) if bands else {1}
+        object_settings = [_object_metadata(obj) for obj in ms_root.findall("object")] if ms_root is not None else []
+        support_slots = _support_slots(proj, object_settings)
+        all_slots.update(support_slots)
         is_multicolor = len(all_slots) > 1
-        busiest = max_filaments_per_layer(bands) if is_multicolor else 0
-        fmap_mode = str(proj.get("filament_map_mode") or bambu_printers.FILAMENT_MAP_MODE_AUTO)
+        busiest = max_filaments_per_layer(bands, support_slots) if is_multicolor else 0
+        fmap_mode, fmap = _read_plate_filament_map(ms_root, proj)
         nozzles_pinned = profile.is_multi_nozzle and fmap_mode == bambu_printers.FILAMENT_MAP_MODE_MANUAL
         nozzles_used: List[int] = []
         if nozzles_pinned:
-            fmap = proj.get("filament_map") or []
-            used_nz = set()
-            for slot in all_slots:
-                if 1 <= slot <= len(fmap):
-                    try:
-                        used_nz.add(int(fmap[slot - 1]))
-                    except (TypeError, ValueError):
-                        pass
-            nozzles_used = sorted(used_nz)
+            nozzles_used = sorted({fmap[slot - 1] for slot in all_slots if 1 <= slot <= len(fmap)})
 
         # Keep existing grown tower inside plate if needed (only update project_settings if tower moves).
         proj_copy = json.loads(json.dumps(proj))
-        if is_multicolor and busiest > 1:
-            _fit_prime_tower(proj_copy, profile, busiest)
+        if is_multicolor:
+            _fit_prime_tower(proj_copy, profile, busiest, nozzles_used)
 
         domain, obstacles = _build_layout_domain_and_obstacles(
             profile,
@@ -2648,7 +2691,8 @@ def pack_from_manifest(
     rels_3d: List[str] = []
     brim_triggers: List[Dict[str, Any]] = []
 
-    filaments_used: set = set()
+    support_slots = _support_slots(proj, [spec.get("metadata") or {} for spec in objects_spec])
+    filaments_used = support_slots.copy()
     layer_bands: List[Tuple[float, float, FrozenSet[int]]] = []
     default_transform = f"1 0 0 0 1 0 0 0 1 {profile.default_center[0]} {profile.default_center[1]} 0.0"
 
@@ -2902,9 +2946,11 @@ def pack_from_manifest(
         raise ValueError(f"filament_nozzles only applies to multi-nozzle printers; {profile.name} has one nozzle.")
 
     # Many filaments make Bambu Studio's prime tower grow; keep it on the plate unless the manifest placed it.
-    busiest_layer = max_filaments_per_layer(layer_bands)
-    if busiest_layer > 1 and not {"wipe_tower_x", "wipe_tower_y"} & set(explicit_overrides):
-        tower_note = _fit_prime_tower(proj, profile, busiest_layer)
+    busiest_layer = max_filaments_per_layer(layer_bands, support_slots)
+    nozzles_pinned_now = profile.is_multi_nozzle and filament_map_mode == bambu_printers.FILAMENT_MAP_MODE_MANUAL
+    nozzles_used_now = sorted({filament_map[slot - 1] for slot in filaments_used}) if nozzles_pinned_now else []
+    if len(filaments_used) > 1 and not {"wipe_tower_x", "wipe_tower_y"} & set(explicit_overrides):
+        tower_note = _fit_prime_tower(proj, profile, busiest_layer, nozzles_used_now)
         if tower_note:
             mode_notes.append(tower_note)
 
@@ -2920,14 +2966,6 @@ def pack_from_manifest(
     # Optional deterministic 2D auto-arrangement (mutates ONLY XY translation, reserving grown prime tower & cutter zones).
     layout_placements: Optional[List[Dict[str, Any]]] = None
     if auto_arrange or bool(manifest.get("auto_arrange")):
-        nozzles_pinned_now = profile.is_multi_nozzle and filament_map_mode == bambu_printers.FILAMENT_MAP_MODE_MANUAL
-        nozzles_used_now: List[int] = []
-        if nozzles_pinned_now:
-            used_nz = set()
-            for slot in filaments_used:
-                if 1 <= slot <= len(filament_map):
-                    used_nz.add(int(filament_map[slot - 1]))
-            nozzles_used_now = sorted(used_nz)
         domain, obstacles = _build_layout_domain_and_obstacles(
             profile,
             proj,

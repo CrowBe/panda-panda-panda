@@ -406,6 +406,77 @@ def test_h2d_audit_two_nozzle_plate_needs_shared_reach(tmp_path: Path) -> None:
     assert sum("left+right nozzle(s) can reach (X 25-325mm)" in e for e in audit["errors"]) == 2
 
 
+@pytest.mark.parametrize("printer", ["h2d", "h2d_pro", "h2c"])
+@pytest.mark.parametrize("setting", ["support_filament", "support_interface_filament"])
+def test_support_only_nozzle_limits_reach(tmp_path: Path, printer: str, setting: str) -> None:
+    out = tmp_path / "supports.3mf"
+    manifest = _manifest(tmp_path, [1], center=(30, 100), project_overrides={"enable_support": "1", setting: "5"})
+    packed = bambu_3mf_pack.pack_from_manifest(manifest, out, printer=printer, filament_nozzles="1:L,5:R")
+    audit = bambu_3mf_pack.audit_3mf(out)
+    assert audit["verdict"] == "BLOCKED"
+    assert any("left+right nozzle(s) can reach" in error for error in audit["errors"])
+    assert packed["filaments_used"] == audit["filaments_used"] == [1, 5]
+    with pytest.raises(ValueError, match="No nozzle known"):
+        bambu_3mf_pack.pack_from_manifest(manifest, out, printer=printer, filament_nozzles="1:L")
+
+
+def test_disabled_or_automatic_supports_need_no_extra_slot(tmp_path: Path) -> None:
+    out = tmp_path / "left.3mf"
+    for enabled, slot in [("0", "5"), ("1", "0")]:
+        settings = {"enable_support": enabled, "support_filament": slot}
+        manifest = _manifest(tmp_path, [1], center=(30, 100), project_overrides=settings)
+        bambu_3mf_pack.pack_from_manifest(manifest, out, printer="h2d", filament_nozzles="1:L")
+        assert bambu_3mf_pack.audit_3mf(out)["verdict"] == "PROCEED"
+
+
+def test_object_support_override_counts_toward_estimated_tower(tmp_path: Path) -> None:
+    out = tmp_path / "interface.3mf"
+    settings = {"support_interface_filament": "5", "wipe_tower_x": ["302"], "prime_tower_width": "15"}
+    manifest = _manifest(tmp_path, [1], project_overrides=settings)
+    spec = json.loads(manifest.read_text())
+    spec["objects"][0]["metadata"] = {"enable_support": "1"}
+    manifest.write_text(json.dumps(spec))
+    bambu_3mf_pack.pack_from_manifest(manifest, out, printer="h2d", filament_nozzles="1:L,5:R")
+    audit = bambu_3mf_pack.audit_3mf(out)
+    assert audit["verdict"] == "PROCEED"
+    assert audit["prime_tower_bbox"]["x_max"] <= 325 < audit["prime_tower_estimate"]["bbox"]["x_max"]
+    assert any("Prime tower estimate" in w and "reach" in w for w in audit["warnings"])
+
+
+@pytest.mark.parametrize("printer", ["h2d", "h2d_pro", "h2c"])
+def test_tower_brim_must_fit_active_nozzle_reach(tmp_path: Path, printer: str) -> None:
+    out = tmp_path / "tower.3mf"
+
+    def audit(x: float, mapping: Optional[str]) -> Dict[str, Any]:
+        settings = {"wipe_tower_x": [str(x)], "prime_tower_width": "60", "prime_tower_brim_width": "3"}
+        manifest = _manifest(tmp_path, [1, 5], project_overrides=settings)
+        bambu_3mf_pack.pack_from_manifest(manifest, out, printer=printer, filament_nozzles=mapping)
+        return bambu_3mf_pack.audit_3mf(out)
+
+    assert audit(10, "1:L,5:L")["verdict"] == "PROCEED"
+    auto = audit(10, None)
+    assert auto["verdict"] == "PROCEED"
+    assert any("Prime tower" in w and "reach" in w for w in auto["warnings"])
+    for x in (28, 262):
+        assert audit(x, "1:L,5:R")["verdict"] == "PROCEED"
+    for x in (27.99, 262.01):
+        blocked = audit(x, "1:L,5:R")
+        assert blocked["verdict"] == "BLOCKED"
+        assert any("Prime tower" in e and "reach" in e for e in blocked["errors"])
+
+
+def test_layout_moves_support_tower_and_part_into_shared_reach(tmp_path: Path) -> None:
+    src, dst = tmp_path / "src.3mf", tmp_path / "dst.3mf"
+    settings = {"enable_support": "1", "support_filament": "5", "wipe_tower_x": ["10"]}
+    manifest = _manifest(tmp_path, [1], center=(30, 100), project_overrides=settings)
+    bambu_3mf_pack.pack_from_manifest(manifest, src, printer="h2d", filament_nozzles="1:L,5:R")
+    bambu_3mf_pack.auto_layout_3mf(src, dst)
+    audit = bambu_3mf_pack.audit_3mf(dst)
+    assert audit["verdict"] == "PROCEED"
+    assert audit["prime_tower_bbox"]["x_min"] >= 25
+    assert audit["objects"][0]["x_min"] >= 25
+
+
 def test_audit_printer_override_and_unknown_printer(tmp_path: Path) -> None:
     out = tmp_path / "h2d.3mf"
     bambu_3mf_pack.pack_from_manifest(_manifest(tmp_path, [1]), out, printer="h2d")
