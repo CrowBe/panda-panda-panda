@@ -146,11 +146,14 @@ def test_profiles_and_requested_nozzle_are_not_device_observations(workshop):
         target = workshop("inspect", "--target", key)["target"]
         profiles[key] = target["profile"]
         assert target["nozzle_mm"] is None and "0.4" in profiles[key]["nozzle_sizes_mm"]
-    assert len(profiles) == 11
+    assert len(profiles) == 12
     assert profiles["p1s"]["bed_exclude_zones"] == [[0, 0, 18, 28]]
     assert not profiles["a1_mini"]["enclosed"]
     assert profiles["h2d"]["all_nozzle_reach_mm"] == {
         "x_min": 25, "x_max": 325, "y_min": 0, "y_max": 320, "z_max": 320,
+    }
+    assert profiles["x2d"]["all_nozzle_reach_mm"] == {
+        "x_min": 20.5, "x_max": 256, "y_min": 0, "y_max": 256, "z_max": 256,
     }
     assert any("TPU" in n["unprintable_materials"] for n in profiles["h2c"]["nozzles"])
 

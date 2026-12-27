@@ -313,6 +313,15 @@ TEMPLATE_SPECS: Dict[str, Dict[str, str]] = {
         "bed_type": "Textured PEI Plate",
         "wipe_tower_y": "249.128",
     },
+    # Six of seven X2D 0.4 mm presets set prime_tower_width=60 (plus 8 mm rib and 3 mm auto-brim = 71 mm),
+    # so park wipe_tower_y at 183 mm to stay cleanly inside the 256 mm plate depth.
+    "x2d": {
+        "machine": "Bambu Lab X2D 0.4 nozzle",
+        "base_process": "0.20mm Standard @BBL X2D",
+        "filament": "Bambu PLA Basic @BBL X2D 0.4 nozzle",
+        "bed_type": "Textured PEI Plate",
+        "wipe_tower_y": "183.000",
+    },
 }
 
 
