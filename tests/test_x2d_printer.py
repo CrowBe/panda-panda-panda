@@ -1,4 +1,4 @@
-"""Offline unit and packing tests for the Bambu Lab X2D (0.4 mm dual-nozzle profile)."""
+"""Offline unit and packing tests for the Bambu Lab X2D (0.2/0.4/0.6/0.8 mm dual-nozzle profiles)."""
 
 from __future__ import annotations
 
@@ -589,3 +589,111 @@ def test_x2d_spools_sync_ams_and_plan_swaps(tmp_path: Path, capsys: pytest.Captu
     assert plan["verdict"] == "OK" and plan["swaps"] == []
     kept = {k["slot"]: k for k in plan["keep_slots"]}
     assert kept["A4"]["nozzle"] == "main" and kept["A2"]["nozzle"] == "main"
+
+
+# --- nozzle variants (0.2, 0.6, 0.8 mm) ---
+
+
+def test_x2d_nozzle_size_profiles(monkeypatch: pytest.MonkeyPatch) -> None:
+    x2d = bambu_printers.get_printer("x2d")
+    assert bambu_printers.nozzle_sizes(x2d) == ["0.2", "0.4", "0.6", "0.8"]
+
+    x2d6 = bambu_printers.get_printer("x2d", "0.6mm")
+    assert x2d6.key == "x2d" and x2d6.nozzle_mm == "0.6" and x2d6.label == "Bambu Lab X2D (0.6 mm nozzle)"
+    assert x2d6.bed_mm == x2d.bed_mm and x2d6.nozzles == x2d.nozzles
+    assert x2d6.default_presets["hueforge"] is None
+    assert bambu_printers.get_printer("x2d", "0.4") is x2d
+
+    monkeypatch.setenv(bambu_printers.NOZZLE_ENV_VAR, "0.8")
+    assert bambu_printers.resolve_printer("x2d").nozzle_mm == "0.8"
+    assert bambu_printers.resolve_printer("x2d", nozzle="0.2").nozzle_mm == "0.2"
+
+    # Presets translate across nozzle sizes by layer height when available.
+    assert bambu_printers.translate_preset("0.24mm Standard @BBL P2S", x2d6) == "0.24mm Balanced Quality @BBL X2D 0.6 nozzle"
+    assert bambu_printers.translate_preset("0.08mm High Quality @BBL X2D", x2d6) is None
+    assert bambu_printers.translate_preset("0.08mm High Quality @BBL X2D 0.2 nozzle", x2d) == "0.08mm High Quality @BBL X2D"
+
+    # Project detection reads both printer and bundled nozzle size.
+    assert bambu_printers.printer_from_project({"printer_model": "Bambu Lab X2D", "nozzle_diameter": ["0.8", "0.8"]}).nozzle_mm == "0.8"
+    assert bambu_printers.printer_from_project({"printer_settings_id": "Bambu Lab X2D 0.2 nozzle"}).nozzle_mm == "0.2"
+
+
+@pytest.mark.parametrize(
+    "size,line_width,low,high,base",
+    [
+        ("0.2", "0.22", "0.04", "0.14", "0.10mm Standard @BBL X2D 0.2 nozzle"),
+        ("0.6", "0.62", "0.12", "0.42", "0.30mm Standard @BBL X2D 0.6 nozzle"),
+        ("0.8", "0.82", "0.16", "0.56", "0.40mm Standard @BBL X2D 0.8 nozzle"),
+    ],
+)
+def test_x2d_nozzle_templates_match_official_presets(
+    size: str, line_width: str, low: str, high: str, base: str
+) -> None:
+    base_tpl = json.loads(bambu_printers.template_path(bambu_printers.get_printer("x2d")).read_text(encoding="utf-8"))
+    profile = bambu_printers.get_printer("x2d", size)
+    tpl = json.loads(bambu_printers.template_path(profile).read_text(encoding="utf-8"))
+    assert set(tpl) == set(base_tpl)
+    assert tpl["printer_model"] == "Bambu Lab X2D"
+    assert tpl["printer_settings_id"] == f"Bambu Lab X2D {size} nozzle"
+    assert tpl["nozzle_diameter"] == tpl["extruder_nozzle_diameter"] == [size, size]
+    assert tpl["filament_settings_id"] == [f"Bambu PLA Basic @BBL X2D {size} nozzle"] * 8
+    assert tpl["line_width"] == line_width
+    assert tpl["min_layer_height"] == [low, low] and tpl["max_layer_height"] == [high, high]
+    assert tpl["print_settings_id"] == base
+    assert tpl["wipe_tower_y"] == ["183.000"]
+    assert tpl["extruder_nozzle_slot"] == ["0", "1"]
+    assert set(tpl[bambu_printers.PRESET_OVERRIDES_KEY]) == profile.presets - {base}
+
+
+def test_x2d_pack_audit_and_cad_preview_other_nozzle_sizes(tmp_path: Path) -> None:
+    out6 = tmp_path / "x2d_06.3mf"
+    res6 = bambu_3mf_pack.pack_from_manifest(
+        _manifest(tmp_path, [1, 5]), out6, printer="x2d", nozzle="0.6", filament_nozzles="1:M,5:A"
+    )
+    assert res6["nozzle_mm"] == "0.6" and res6["preset"] == "0.24mm Balanced Quality @BBL X2D 0.6 nozzle"
+    proj6 = _project(out6)
+    assert proj6["printer_settings_id"] == "Bambu Lab X2D 0.6 nozzle" and proj6["layer_height"] == "0.24"
+    audit6 = bambu_3mf_pack.audit_3mf(out6)
+    assert audit6["verdict"] == "PROCEED", audit6["errors"]
+    assert audit6["nozzle_mm"] == "0.6"
+
+    # Functional default and CAD preview nozzle scaling on 0.8 mm.
+    out8 = tmp_path / "x2d_08.3mf"
+    res8 = bambu_3mf_pack.pack_from_manifest(
+        _manifest(tmp_path, [1], nozzle="0.8"), out8, printer="x2d", mode="functional", filament_nozzles="1:M"
+    )
+    assert res8["preset"] == "0.40mm Standard @BBL X2D 0.8 nozzle"
+    cad8 = bambu_cad_preview.inspect_cad(out8, render_png=False, receipt_path=tmp_path / "r8.json", profile="simple-block")
+    assert cad8["printer"] == "x2d" and cad8["nozzle_mm"] == 0.8
+
+    # HueForge runs on 0.2 mm (first layer capped at 0.14 mm) and is refused on 0.6 / 0.8 mm.
+    out2 = tmp_path / "x2d_hf02.3mf"
+    res2 = bambu_3mf_pack.pack_from_manifest(
+        _manifest(tmp_path, [1]), out2, printer="x2d", nozzle="0.2", mode="hueforge", filament_nozzles="1:M"
+    )
+    proj2 = _project(out2)
+    assert res2["preset"] == "0.08mm High Quality @BBL X2D 0.2 nozzle"
+    assert (proj2["layer_height"], proj2["initial_layer_print_height"]) == ("0.08", "0.14")
+    for size in ("0.6", "0.8"):
+        with pytest.raises(ValueError, match="needs 0.08mm layers"):
+            bambu_3mf_pack.pack_from_manifest(_manifest(tmp_path, [1]), tmp_path / "bad_hf.3mf", printer="x2d", nozzle=size, mode="hueforge")
+
+    # Layer heights outside the 0.2 mm nozzle's range and abrasive materials on 0.2 mm are refused.
+    with pytest.raises(ValueError, match=r"layer_height=0.3mm is outside what a 0.2 mm nozzle prints \(0.04-0.14mm\)"):
+        bambu_3mf_pack.pack_from_manifest(_manifest(tmp_path, [1], layer_height="0.3"), tmp_path / "bad_lh.3mf", printer="x2d", nozzle="0.2")
+    with pytest.raises(ValueError, match="Abrasive fiber/filled filament"):
+        bambu_3mf_pack.pack_from_manifest(_manifest(tmp_path, [1]), tmp_path / "bad_cf.3mf", printer="x2d", nozzle="0.2", material="pla-cf")
+
+
+def test_build_printer_template_spec_handles_existing_nozzle_suffix() -> None:
+    tools_dir = REPO_ROOT / "tools"
+    if str(tools_dir) not in sys.path:
+        sys.path.insert(0, str(tools_dir))
+    import build_printer_template
+
+    for size in ("0.2", "0.6", "0.8"):
+        x2d_spec = build_printer_template.template_spec("x2d", size)
+        assert x2d_spec["machine"] == f"Bambu Lab X2D {size} nozzle"
+        assert x2d_spec["filament"] == f"Bambu PLA Basic @BBL X2D {size} nozzle"
+        h2c_spec = build_printer_template.template_spec("h2c", size)
+        assert h2c_spec["filament"] == f"Bambu PLA Basic @BBL H2C {size} nozzle"

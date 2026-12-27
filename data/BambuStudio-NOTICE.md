@@ -32,4 +32,6 @@ On 2026-12-23, Ben Crow (@CrowBe) contributed the X2D (`x2d`, 0.4 mm nozzle)
 template, generated with `tools/build_printer_template.py` from the
 [v02.09.02.62 profiles](https://github.com/bambulab/BambuStudio/tree/v02.09.02.62/resources/profiles/BBL)
 (as shipped in Bambu Studio 02.09.02.62 for macOS), with eight filament slots,
-nozzle mappings, and flush volumes.
+nozzle mappings, and flush volumes. On 2026-12-27, the matching X2D `0.2`,
+`0.6`, and `0.8` mm nozzle templates were generated with the same tool from the
+same `v02.09.02.62` profiles.

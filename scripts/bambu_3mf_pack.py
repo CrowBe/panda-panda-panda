@@ -3160,8 +3160,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_pack.add_argument(
         "--nozzle",
         default=None,
-        help="Nozzle diameter in mm (default: manifest 'nozzle', then $PANDA_NOZZLE, then 0.4). The H2C also has "
-        "0.2, 0.6 and 0.8 mm profiles; hueforge mode needs 0.2 or 0.4.",
+        help="Nozzle diameter in mm (default: manifest 'nozzle', then $PANDA_NOZZLE, then 0.4). The H2C and X2D also "
+        "have 0.2, 0.6 and 0.8 mm profiles; hueforge mode needs 0.2 or 0.4.",
     )
     p_pack.add_argument(
         "--hotends",

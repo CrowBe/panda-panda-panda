@@ -174,6 +174,10 @@ CASES: List[Dict[str, Any]] = [
     {"name": "x2d aux supports auto-arrange", "printer": "x2d", "slots": [1], "x0": 10.0, "y0": 100.0, "overhang_part": True, "filament_nozzles": "1:M,5:A", "project_overrides": {"enable_support": "1", "support_filament": "5"}, "auto_arrange": True, "min_groups": 2},
     {"name": "x2d petg-hf 2 nozzles", "printer": "x2d", "slots": [1, 5], "filament_nozzles": "1:M,5:A", "material": "petg-hf", "expect_material_type": "PETG", "expect_nozzle_temp": "245", "min_groups": 2},
     {"name": "x2d live ams status x=10", "printer": "x2d", "slots": [4], "x0": 10.0, "y0": 100.0, "part_size": (14.0, 14.0, 4.0), "ams_status": "x2d_ams", "expected_nozzles": {4: 1}},
+    {"name": "x2d 0.2 nozzle", "printer": "x2d", "nozzle": "0.2", "slots": [1, 5], "filament_nozzles": "1:M,5:A", "min_groups": 2},
+    {"name": "x2d 0.6 nozzle", "printer": "x2d", "nozzle": "0.6", "slots": [1, 5], "filament_nozzles": "1:M,5:A", "min_groups": 2},
+    {"name": "x2d 0.6 petg-hf", "printer": "x2d", "nozzle": "0.6", "slots": [1, 5], "filament_nozzles": "1:M,5:A", "material": "petg-hf", "expect_material_type": "PETG", "expect_nozzle_temp": "245", "min_groups": 2},
+    {"name": "x2d 0.8 nozzle", "printer": "x2d", "nozzle": "0.8", "slots": [1, 5], "filament_nozzles": "1:M,5:A", "min_groups": 2},
 ]
 
 

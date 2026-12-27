@@ -497,7 +497,7 @@ class NozzleVariant(NamedTuple):
     template_name: str
 
 
-# Official H2C process presets for the other Vortek / fixed hotend sizes (Bambu Studio names them "... 0.6 nozzle").
+# Official process presets for non-0.4 mm nozzle sizes (Bambu Studio names them "... 0.6 nozzle").
 # HueForge needs 0.08 mm layers, below the 0.6 mm (0.12) and 0.8 mm (0.16) nozzles' minimum layer height.
 NOZZLE_VARIANTS: Dict[str, Dict[str, NozzleVariant]] = {
     "h2c": {
@@ -547,6 +547,53 @@ NOZZLE_VARIANTS: Dict[str, Dict[str, NozzleVariant]] = {
                 "functional": "0.40mm Standard @BBL H2C 0.8 nozzle",
             },
             template_name="bambu_h2c_0.8_project_settings_template.json",
+        ),
+    },
+    "x2d": {
+        "0.2": NozzleVariant(
+            presets=frozenset(
+                {
+                    "0.08mm High Quality @BBL X2D 0.2 nozzle",
+                    "0.10mm Standard @BBL X2D 0.2 nozzle",
+                    "0.12mm Balanced Quality @BBL X2D 0.2 nozzle",
+                }
+            ),
+            default_presets={
+                "hueforge": "0.08mm High Quality @BBL X2D 0.2 nozzle",
+                "art": "0.10mm Standard @BBL X2D 0.2 nozzle",
+                "functional": "0.12mm Balanced Quality @BBL X2D 0.2 nozzle",
+            },
+            template_name="bambu_x2d_0.2_project_settings_template.json",
+        ),
+        "0.6": NozzleVariant(
+            presets=frozenset(
+                {
+                    "0.18mm Balanced Quality @BBL X2D 0.6 nozzle",
+                    "0.24mm Balanced Quality @BBL X2D 0.6 nozzle",
+                    "0.30mm Standard @BBL X2D 0.6 nozzle",
+                }
+            ),
+            default_presets={
+                "hueforge": None,
+                "art": "0.24mm Balanced Quality @BBL X2D 0.6 nozzle",
+                "functional": "0.30mm Standard @BBL X2D 0.6 nozzle",
+            },
+            template_name="bambu_x2d_0.6_project_settings_template.json",
+        ),
+        "0.8": NozzleVariant(
+            presets=frozenset(
+                {
+                    "0.24mm Balanced Quality @BBL X2D 0.8 nozzle",
+                    "0.32mm Balanced Quality @BBL X2D 0.8 nozzle",
+                    "0.40mm Standard @BBL X2D 0.8 nozzle",
+                }
+            ),
+            default_presets={
+                "hueforge": None,
+                "art": "0.32mm Balanced Quality @BBL X2D 0.8 nozzle",
+                "functional": "0.40mm Standard @BBL X2D 0.8 nozzle",
+            },
+            template_name="bambu_x2d_0.8_project_settings_template.json",
         ),
     },
 }

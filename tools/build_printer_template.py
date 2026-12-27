@@ -352,7 +352,10 @@ def template_spec(printer_key: str, nozzle: str) -> Dict[str, str]:
     if nozzle != bambu_printers.DEFAULT_NOZZLE_MM:
         suffix = f" {nozzle} nozzle"
         spec["machine"] = spec["machine"].replace(" 0.4 nozzle", suffix)
-        spec["filament"] += suffix
+        if spec["filament"].endswith(" 0.4 nozzle"):
+            spec["filament"] = spec["filament"].removesuffix(" 0.4 nozzle") + suffix
+        else:
+            spec["filament"] += suffix
         spec["base_process"] = NOZZLE_BASE_PROCESS[(printer_key, nozzle)]
     return spec
 
@@ -362,6 +365,9 @@ NOZZLE_BASE_PROCESS: Dict[tuple, str] = {
     ("h2c", "0.2"): "0.10mm Standard @BBL H2C 0.2 nozzle",
     ("h2c", "0.6"): "0.30mm Standard @BBL H2C 0.6 nozzle",
     ("h2c", "0.8"): "0.40mm Standard @BBL H2C 0.8 nozzle",
+    ("x2d", "0.2"): "0.10mm Standard @BBL X2D 0.2 nozzle",
+    ("x2d", "0.6"): "0.30mm Standard @BBL X2D 0.6 nozzle",
+    ("x2d", "0.8"): "0.40mm Standard @BBL X2D 0.8 nozzle",
 }
 
 
