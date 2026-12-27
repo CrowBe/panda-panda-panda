@@ -121,6 +121,25 @@ def _ultimate_status() -> Dict[str, Any]:
     return bambu_preflight.normalize_printer_status(raw)
 
 
+def _x2d_ams_status() -> Dict[str, Any]:
+    """Sanitized X2D + AMS 2 Pro status (model N6, AMS A info=11001103 on main nozzle)."""
+    colors = ["C12E1FFF", "6F5034FF", "68724DFF", "FEC600FF"]
+    trays = [
+        {"id": str(i), "tray_color": colors[i], "tray_type": "PLA", "tray_sub_brands": "PLA Basic", "state": 11, "remain": 80, "tray_weight": "1000"}
+        for i in range(4)
+    ]
+    raw = {
+        "state": "IDLE",
+        "printer": {"model": "N6"},
+        "ams": {"ams": [{"id": "0", "info": "11001103", "tray": trays}], "tray_exist_bits": "f", "tray_is_bbl_bits": "f"},
+        "vir_slot": [
+            {"id": "254", "tray_type": "", "tray_color": "00000000", "remain": 0, "tray_weight": "0"},
+            {"id": "255", "tray_type": "", "tray_color": "00000000", "remain": 0, "tray_weight": "0"},
+        ],
+    }
+    return bambu_preflight.normalize_printer_status(raw)
+
+
 CASES: List[Dict[str, Any]] = [
     {"name": "p2s 2 colors", "printer": "p2s", "slots": [1, 2]},
     {"name": "p2s 3 AMS, 12 colors", "printer": "p2s", "slots": list(range(1, 13)), "x0": 40},
@@ -154,6 +173,7 @@ CASES: List[Dict[str, Any]] = [
     {"name": "x2d tower brim at 20.5", "printer": "x2d", "slots": [1, 5], "x0": 80.0, "y0": 60.0, "filament_nozzles": "1:M,5:A", "project_overrides": {"wipe_tower_x": ["23.5"], "wipe_tower_y": ["200"], "prime_tower_width": "35", "prime_tower_brim_width": "3"}, "min_groups": 2},
     {"name": "x2d aux supports auto-arrange", "printer": "x2d", "slots": [1], "x0": 10.0, "y0": 100.0, "overhang_part": True, "filament_nozzles": "1:M,5:A", "project_overrides": {"enable_support": "1", "support_filament": "5"}, "auto_arrange": True, "min_groups": 2},
     {"name": "x2d petg-hf 2 nozzles", "printer": "x2d", "slots": [1, 5], "filament_nozzles": "1:M,5:A", "material": "petg-hf", "expect_material_type": "PETG", "expect_nozzle_temp": "245", "min_groups": 2},
+    {"name": "x2d live ams status x=10", "printer": "x2d", "slots": [4], "x0": 10.0, "y0": 100.0, "part_size": (14.0, 14.0, 4.0), "ams_status": "x2d_ams"},
 ]
 
 
@@ -198,7 +218,11 @@ def run_case(case: Dict[str, Any], studio: Path, workdir: Path) -> Dict[str, Any
             **extra,
         )
     plate = folder / "plate.3mf"
-    status = _ultimate_status() if case.get("ams_status") == "ultimate" else None
+    status = (
+        _ultimate_status()
+        if case.get("ams_status") == "ultimate"
+        else (_x2d_ams_status() if case.get("ams_status") == "x2d_ams" else None)
+    )
     result: Dict[str, Any] = {"case": case["name"]}
     try:
         packed = bambu_3mf_pack.pack_from_manifest(

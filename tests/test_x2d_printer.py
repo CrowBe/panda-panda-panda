@@ -17,7 +17,9 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import bambu_3mf_pack  # noqa: E402
 import bambu_cad_preview  # noqa: E402
+import bambu_preflight  # noqa: E402
 import bambu_printers  # noqa: E402
+import bambu_spools  # noqa: E402
 
 MAIN, AUXILIARY = 1, 2  # Bambu Studio extruder ids on the X2D
 
@@ -341,3 +343,249 @@ def test_x2d_layout_moves_x10_support_part_and_tower_into_shared_reach(tmp_path:
     assert audit["verdict"] == "PROCEED", audit["errors"]
     assert audit["prime_tower_bbox"]["x_min"] >= 20.5
     assert audit["objects"][0]["x_min"] >= 20.5
+
+
+# --- live LAN telemetry, AMS/external-spool mapping, runway, G-code, and spool swaps ---
+
+
+def _x2d_tray(
+    tray_id: int,
+    *,
+    color: str = "FEC600FF",
+    remain: int = 100,
+    tray_type: str = "PLA",
+    sub_brand: str = "PLA Basic",
+    tray_id_name: str = "A00-Y2",
+) -> Dict[str, Any]:
+    return {
+        "id": str(tray_id),
+        "state": 11,
+        "tray_type": tray_type,
+        "tray_sub_brands": sub_brand,
+        "tray_color": color,
+        "remain": remain,
+        "tray_weight": "1000",
+        "tray_id_name": tray_id_name,
+        "tag_uid": f"1234567890ABCDEF{tray_id:02X}",
+    }
+
+
+def _x2d_live_mqtt_status(
+    *,
+    nested: bool = False,
+    with_aux_ams: bool = False,
+    with_aux_ht: bool = False,
+    ext_right_type: str = "",
+) -> Dict[str, Any]:
+    """Sanitized Bambu Lab X2D status matching observed hardware telemetry (N6, AMS 2 Pro info=11001103 on main)."""
+    units: List[Dict[str, Any]] = [
+        {
+            "id": "0",
+            "info": "11001103",  # AMS 2 Pro (type 3), device_id=1 -> main (left) nozzle
+            "humidity": "1",
+            "humidity_raw": "61",
+            "temp": "23.5",
+            "tray": [
+                _x2d_tray(0, color="C12E1FFF", remain=2, tray_id_name="A00-R00"),
+                _x2d_tray(1, color="6F5034FF", remain=72, tray_id_name="A00-N1"),
+                _x2d_tray(2, color="68724DFF", remain=80, sub_brand="PLA Matte", tray_id_name="A01-G7"),
+                _x2d_tray(3, color="FEC600FF", remain=100, tray_id_name="A00-Y2"),
+            ],
+        }
+    ]
+    exist_bits = 0xF
+    if with_aux_ams:
+        units.append(
+            {
+                "id": "1",
+                "info": "11001003",  # AMS 2 Pro (type 3), device_id=0 -> auxiliary (right) nozzle
+                "humidity": "4",
+                "humidity_raw": "28",
+                "temp": "24.0",
+                "tray": [_x2d_tray(i, color="FFFFFFFF", remain=85) for i in range(4)],
+            }
+        )
+        exist_bits |= 0xF0
+    if with_aux_ht:
+        units.append(
+            {
+                "id": "128",
+                "info": "2004",  # AMS HT (type 4), device_id=0 -> auxiliary (right) nozzle
+                "humidity": "5",
+                "humidity_raw": "18",
+                "temp": "25.0",
+                "tray": [_x2d_tray(0, color="0A2989FF", remain=60, tray_type="PETG", sub_brand="PETG HF")],
+            }
+        )
+        exist_bits |= 1 << 16
+
+    ams_body: Dict[str, Any] = {
+        "ams": units,
+        "tray_exist_bits": f"{exist_bits:x}",
+        "tray_is_bbl_bits": f"{exist_bits:x}",
+        "tray_read_done_bits": f"{exist_bits:x}",
+    }
+    vir_slot = [
+        {"id": "254", "tray_type": "", "tray_color": "00000000", "remain": 0, "tray_weight": "0"},
+        {
+            "id": "255",
+            "tray_type": ext_right_type,
+            "tray_color": "28A55AFF" if ext_right_type else "00000000",
+            "remain": -1 if ext_right_type else 0,
+            "tray_weight": "0",
+        },
+    ]
+    return {
+        "state": "IDLE",
+        "print_error": 0,
+        "hms": [{"attr": 83952640, "code": 196610}],  # HMS_0501_0400_0003_0002 (common lubrication reminder)
+        "printer": {"name": "X2D", "model": "N6"},
+        "temperatures": {"bed_temper": 21.0, "bed_target_temper": 0.0, "nozzle_temper": 17.0, "nozzle_target_temper": 0.0},
+        "ams": {"ams": ams_body, "vir_slot": vir_slot} if nested else ams_body,
+        **({} if nested else {"vir_slot": vir_slot}),
+    }
+
+
+def _plate_meta(path: Path) -> Dict[str, str]:
+    import xml.etree.ElementTree as ET
+
+    with zipfile.ZipFile(path, "r") as zf:
+        root = ET.fromstring(zf.read("Metadata/model_settings.config"))
+    return {m.attrib["key"]: m.attrib.get("value", "") for m in root.find("plate").findall("metadata")}
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_x2d_live_status_normalization_matches_hardware_capture(nested: bool) -> None:
+    norm = bambu_preflight.normalize_printer_status(_x2d_live_mqtt_status(nested=nested))
+    assert norm["printer"]["profile"] == "x2d"
+    assert norm["printer"]["model"] == "N6"
+    assert len(norm["ams_units"]) == 1
+    unit = norm["ams_units"][0]
+    assert (unit["label"], unit["type"], unit["nozzle"], unit["extruder"]) == ("A", "ams_2_pro", "main", MAIN)
+    assert unit["humidity_status"] == "warning"
+
+    by_label = {s["label"]: s for s in norm["ams_slots"]}
+    assert [s["label"] for s in norm["ams_slots"]] == ["A1", "A2", "A3", "A4", "Ext-L", "Ext-R"]
+    assert by_label["A1"]["remain_grams"] == 20.0 and by_label["A1"]["rfid_verified"] is True
+    assert by_label["A4"]["hex"] == "#FEC600" and by_label["A4"]["nozzle"] == "main" and by_label["A4"]["extruder"] == MAIN
+    assert (by_label["Ext-L"]["nozzle"], by_label["Ext-L"]["extruder"], by_label["Ext-L"]["present"]) == ("main", MAIN, False)
+    assert (by_label["Ext-R"]["nozzle"], by_label["Ext-R"]["extruder"], by_label["Ext-R"]["present"]) == ("auxiliary", AUXILIARY, False)
+    assert len(norm["hms_alerts"]) == 1 and norm["hms_alerts"][0]["code"] == "HMS_0501_0400_0003_0002"
+    assert norm["hms_alerts"][0]["severity"] != "fatal"
+
+
+def test_x2d_pack_pins_nozzles_and_colors_from_live_ams(tmp_path: Path) -> None:
+    status = bambu_preflight.normalize_printer_status(_x2d_live_mqtt_status())
+    out = tmp_path / "x2d_live_x10.3mf"
+    manifest = _manifest(
+        tmp_path, [4], size=(14.0, 14.0, 4.0), center=(10.0, 100.0), preset="0.20mm Standard @BBL X2D"
+    )
+    res = bambu_3mf_pack.pack_from_manifest(manifest, out, printer="x2d", ams_status=status)
+    assert res["filament_map_mode"] == "Manual"
+    assert res["filament_nozzles"] == {"4": "main"}
+    assert res["filament_colors_synced"] == [1, 2, 3, 4]
+
+    proj = _project(out)
+    assert proj["filament_colour"][:4] == ["#C12E1F", "#6F5034", "#68724D", "#FEC600"]
+    assert proj["extruder_ams_count"] == ["1#0|4#1", "1#0|4#0"]
+    assert _plate_meta(out)["filament_maps"].split()[3] == str(MAIN)
+
+    audit = bambu_3mf_pack.audit_3mf(out)
+    assert audit["verdict"] == "PROCEED", audit["errors"]
+    assert audit["nozzles_used"] == ["main"]
+    assert (audit["objects"][0]["x_min"], audit["objects"][0]["x_max"]) == (3.0, 17.0)
+
+
+def test_x2d_multi_ams_ht_and_external_spools_grow_template(tmp_path: Path) -> None:
+    status = bambu_preflight.normalize_printer_status(
+        _x2d_live_mqtt_status(with_aux_ams=True, with_aux_ht=True, ext_right_type="PLA")
+    )
+    by_slot = {s["slot"]: s for s in status["ams_slots"]}
+    # 1-4: A1-A4 (main), 5-8: B1-B4 (aux), 9: HT-A (aux), 10: Ext-L (main), 11: Ext-R (aux)
+    assert (by_slot[1]["label"], by_slot[1]["nozzle"]) == ("A1", "main")
+    assert (by_slot[5]["label"], by_slot[5]["nozzle"]) == ("B1", "auxiliary")
+    assert (by_slot[9]["label"], by_slot[9]["nozzle"]) == ("HT-A", "auxiliary")
+    assert (by_slot[10]["label"], by_slot[10]["nozzle"]) == ("Ext-L", "main")
+    assert (by_slot[11]["label"], by_slot[11]["nozzle"], by_slot[11]["present"]) == ("Ext-R", "auxiliary", True)
+
+    out = tmp_path / "x2d_multi_ams.3mf"
+    res = bambu_3mf_pack.pack_from_manifest(
+        _manifest(tmp_path, [4, 9, 11], center=(100.0, 60.0)), out, printer="x2d", ams_status=status
+    )
+    assert res["filament_nozzles"] == {"4": "main", "9": "auxiliary", "11": "auxiliary"}
+    proj = _project(out)
+    assert len(proj["filament_colour"]) == 11
+    assert proj["extruder_ams_count"] == ["1#0|4#1", "1#1|4#1"]
+    audit = bambu_3mf_pack.audit_3mf(out)
+    assert audit["verdict"] == "PROCEED", audit["errors"]
+    assert audit["nozzles_used"] == ["main", "auxiliary"]
+
+
+def test_x2d_runway_nozzle_checks_external_and_m620_gcode() -> None:
+    status = bambu_preflight.normalize_printer_status(_x2d_live_mqtt_status(ext_right_type="PLA"))
+
+    # Matching slot 4 on main nozzle passes with non-blocking advisories.
+    ok = bambu_preflight.evaluate_runway({4: 0.58}, status, filament_nozzles={4: MAIN}, printer="x2d")
+    assert ok["verdict"] == "PROCEED" and not ok["blockers"]
+    assert any("HMS_0501_0400_0003_0002" in a for a in ok["advisories"])
+
+    # Slot 4 sliced for auxiliary while A4 feeds main -> blocked.
+    wrong_nozzle = bambu_preflight.evaluate_runway({4: 0.58}, status, filament_nozzles={4: AUXILIARY}, printer="x2d")
+    assert wrong_nozzle["verdict"] == "BLOCKED"
+    assert any("sliced for nozzle 2" in b and "main nozzle (1)" in b for b in wrong_nozzle["blockers"])
+
+    # Missing nozzle map on dual-nozzle X2D -> blocked.
+    missing_map = bambu_preflight.evaluate_runway({4: 0.58}, status, filament_nozzles={}, printer="x2d")
+    assert missing_map["verdict"] == "BLOCKED"
+    assert any("nozzle assignments" in b for b in missing_map["blockers"])
+
+    # Printer mismatch (H2D plate checked against live X2D status) -> blocked.
+    mismatch = bambu_preflight.evaluate_runway({4: 0.58}, status, filament_nozzles={4: MAIN}, printer="h2d")
+    assert mismatch["verdict"] == "BLOCKED"
+    assert any("targets Bambu Lab H2D" in b and "Bambu Lab X2D" in b for b in mismatch["blockers"])
+
+    # External spool (slot 6 = Ext-R on auxiliary) has unknown weight -> UNKNOWN_RUNWAY.
+    ext = bambu_preflight.evaluate_runway({6: 2.5}, status, filament_nozzles={6: AUXILIARY}, printer="x2d")
+    assert ext["verdict"] == "UNKNOWN_RUNWAY"
+
+    # Real X2D sliced G-code emits `M620 M ;enable remap`, which stays conservative and keeps slice metadata.
+    x2d_gcode = "\n".join(
+        [
+            "; filament_density: 1.26,1.26,1.26,1.26",
+            "; filament_diameter: 1.75,1.75,1.75,1.75",
+            "M620 M ;enable remap",
+            "M83",
+            "M620 S3A H-1 B",
+            "T3 H-1",
+            "G1 X10 Y100 E190.0",
+            "M620 S65279 B",
+            "T65279",
+        ]
+    )
+    parsed = bambu_preflight.parse_gcode_filament_grams(x2d_gcode)
+    assert parsed.complete is False
+    assert parsed.unsupported_reason == "unsupported_m620_mode:M620 M"
+    rec = bambu_preflight.reconcile_slot_grams({4: 0.58}, parsed)
+    assert rec.source == "slice_metadata_incomplete_gcode"
+    assert rec.grams == {4: 0.58}
+
+
+def test_x2d_spools_sync_ams_and_plan_swaps(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    inv = tmp_path / "spools.json"
+    status_file = tmp_path / "status.json"
+    status = bambu_preflight.normalize_printer_status(_x2d_live_mqtt_status(ext_right_type="PLA"))
+    status_file.write_text(json.dumps(status), encoding="utf-8")
+
+    rc = bambu_spools.main(["sync-ams", "--file", str(inv), "--ams-status", str(status_file)])
+    assert rc == 0
+    sync_out = json.loads(capsys.readouterr().out)
+    assert sync_out["verdict"] == "OK"
+
+    rc = bambu_spools.main(
+        ["plan-swaps", "--file", str(inv), "--ams-status", str(status_file), "--printer", "x2d", "--colors", "#FEC600,#6F5034"]
+    )
+    assert rc == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["verdict"] == "OK" and plan["swaps"] == []
+    kept = {k["slot"]: k for k in plan["keep_slots"]}
+    assert kept["A4"]["nozzle"] == "main" and kept["A2"]["nozzle"] == "main"
