@@ -69,3 +69,9 @@ For a manually reviewed text brief, omit `--brief` and supply its confirmed prin
 - **1 / `BLOCKED`**: review the failed rules. For example, a 200 × 30 × 30 mm part exceeds the mini's build volume in that orientation. Ask for a new orientation or a split that preserves pocket sizes. Recheck the revised file.
 - **0 / `PASS`**: no blocking mesh finding. Check warnings too. This screen estimates risks such as thin walls, overhangs and stability. It doesn't validate assembled fit, hardware, joint travel, final placement, brims, keepouts or a sliced plate.
 - **2 or no valid report**: no verdict. Check the inputs, download the actual model or re-export and confirm its scale. Share only the reviewed findings if you want design help.
+
+### After a PASS, will the mounting holes line up?
+
+Suppose a 60 × 40 × 6 mm plate has a specified hole spacing of 40.00 ± 0.05 mm. The plate can pass the mesh check at the right overall size even if the holes are too far apart. On the exported STL, two centres at X = −20.04 and +20.04 mm on the same Y are 40.08 mm apart. That's 0.03 mm beyond the 40.05 mm limit.
+
+Measure centre to centre on the exact export. If you can't measure it, report the spacing as **not checked**. If it's out of tolerance, ask for the hole positions to be corrected in CAD, keeping the plate size and hole diameters fixed. Recheck both the mesh and the spacing on the new STL.
