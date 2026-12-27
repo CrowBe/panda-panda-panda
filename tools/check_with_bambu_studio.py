@@ -173,7 +173,7 @@ CASES: List[Dict[str, Any]] = [
     {"name": "x2d tower brim at 20.5", "printer": "x2d", "slots": [1, 5], "x0": 80.0, "y0": 60.0, "filament_nozzles": "1:M,5:A", "project_overrides": {"wipe_tower_x": ["23.5"], "wipe_tower_y": ["200"], "prime_tower_width": "35", "prime_tower_brim_width": "3"}, "min_groups": 2},
     {"name": "x2d aux supports auto-arrange", "printer": "x2d", "slots": [1], "x0": 10.0, "y0": 100.0, "overhang_part": True, "filament_nozzles": "1:M,5:A", "project_overrides": {"enable_support": "1", "support_filament": "5"}, "auto_arrange": True, "min_groups": 2},
     {"name": "x2d petg-hf 2 nozzles", "printer": "x2d", "slots": [1, 5], "filament_nozzles": "1:M,5:A", "material": "petg-hf", "expect_material_type": "PETG", "expect_nozzle_temp": "245", "min_groups": 2},
-    {"name": "x2d live ams status x=10", "printer": "x2d", "slots": [4], "x0": 10.0, "y0": 100.0, "part_size": (14.0, 14.0, 4.0), "ams_status": "x2d_ams"},
+    {"name": "x2d live ams status x=10", "printer": "x2d", "slots": [4], "x0": 10.0, "y0": 100.0, "part_size": (14.0, 14.0, 4.0), "ams_status": "x2d_ams", "expected_nozzles": {4: 1}},
 ]
 
 
@@ -247,11 +247,15 @@ def run_case(case: Dict[str, Any], studio: Path, workdir: Path) -> Dict[str, Any
     if case.get("overhang_part"):
         cad_cmd += ["--accept", "overhang=1"]
     subprocess.run(cad_cmd, capture_output=True, check=False)
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPTS / "bambu_slice_gate.py"), "slice", "--input", str(plate), "--outputdir", str(folder / "out"),
-         "--bambu-studio", str(studio), "--cad-receipt", str(folder / "cad-preview-receipt.json"), "--allow-no-png-ci"],
-        capture_output=True, text=True, check=False,
-    )
+    slice_cmd = [
+        sys.executable, str(SCRIPTS / "bambu_slice_gate.py"), "slice", "--input", str(plate), "--outputdir", str(folder / "out"),
+        "--bambu-studio", str(studio), "--cad-receipt", str(folder / "cad-preview-receipt.json"), "--allow-no-png-ci",
+    ]
+    if status is not None:
+        status_path = folder / "status.json"
+        status_path.write_text(json.dumps(status, indent=2), encoding="utf-8")
+        slice_cmd += ["--check-runway", "--status-file", str(status_path)]
+    proc = subprocess.run(slice_cmd, capture_output=True, text=True, check=False)
     try:
         verdict = json.loads(proc.stdout or "{}")
     except json.JSONDecodeError:
@@ -282,6 +286,15 @@ def run_case(case: Dict[str, Any], studio: Path, workdir: Path) -> Dict[str, Any
                 if want_temp and (not ntemps or ntemps[0] != want_temp):
                     blockers.append(f"expected sliced nozzle_temperature={want_temp}, got {ntemps[:3]}")
     distinct_groups = len(set(group_map.values()))
+    if case.get("expected_nozzles"):
+        if not sliced or not Path(sliced).is_file():
+            blockers.append("missing exported .gcode.3mf to verify sliced nozzles")
+        else:
+            _, sliced_nozzles = bambu_preflight.plate_nozzle_info(Path(sliced))
+            for slot, want_ext in case["expected_nozzles"].items():
+                got_ext = sliced_nozzles.get(int(slot))
+                if got_ext != int(want_ext):
+                    blockers.append(f"expected filament {slot} on extruder {want_ext}, got {got_ext}")
     if "expected_groups" in case and distinct_groups != case["expected_groups"]:
         blockers.append(f"expected {case['expected_groups']} distinct hotend group(s), got {distinct_groups} ({groups})")
     if "min_groups" in case and distinct_groups < case["min_groups"]:
