@@ -403,7 +403,7 @@ The scripts default to the P2S. Pick another printer with `--printer`, a `"print
 - **X2D** (`x2d`): dual-nozzle CoreXY (`256 x 256 x 260 mm` main nozzle reach capped to Bambu's 260 mm spec vs Studio's 261 mm; auxiliary Bowden nozzle reaches `X 20.5-256 mm, Z 256 mm`) with `@BBL X2D` presets (`0.4 mm` nozzle) and manual nozzle pins via `--filament-nozzles "1:main,5:aux"` (or `1:M,5:A`). Live LAN integration and additional nozzle sizes (`0.2`/`0.6`/`0.8 mm`) will follow separately.
 - **Cross-platform Bambu Studio discovery**: `bambu_preflight.py doctor` and `bambu_slice_gate.py` resolve Bambu Studio via `--bambu-studio`, `$BAMBU_STUDIO_BIN`, macOS `/Applications/BambuStudio.app`, `PATH`, Linux Flatpak, and standard Windows install locations.
 
-**Several AMS units and external spools.** Slots are numbered across units in the order the printer reports them: four-slot units first (`A1-A4` = 1-4, `B1-B4` = 5-8, ...), then each AMS HT (`HT-A`, `HT-B`, ...), then external spools (`Ext-L`/`Ext-R` on dual-nozzle, `Ext` on single-nozzle). The firmware letters units by the order of the data-cable chain, not where they sit, so read the slots from `bambu_preflight.py status` rather than assuming. The bundled templates define 4 (P2S/A1) or 8 (H2D/H2C) filaments; `pack` adds rows for higher slots automatically (up to 5 on A1, 21 on P2S, 26 on H2D/H2C), copying filament 1's settings and taking loaded colors from `--ams-status` on both single-nozzle and multi-nozzle printers. With many filaments Bambu Studio grows the prime tower (about 19 mm x the square root of the filament count, larger for thin layers), so `pack` moves the tower back onto the plate when needed and `audit` checks parts against the larger footprint.
+**Several AMS units and external spools.** Slots are numbered across units in the order the printer reports them: four-slot units first (`A1-A4` = 1-4, `B1-B4` = 5-8, ...), then each AMS HT (`HT-A`, `HT-B`, ...), then external spools (`Ext-L`/`Ext-R` on dual-nozzle, `Ext` on single-nozzle). The firmware letters units by the order of the data-cable chain, not where they sit, so read the slots from `bambu_preflight.py status` rather than assuming. The bundled templates define 4 (P2S/A1) or 8 (H2D/H2C/X2D) filaments; `pack` adds rows for higher slots automatically (up to 5 on A1, 21 on P2S, 26 on H2D/H2C/X2D), copying filament 1's settings and taking loaded colors from `--ams-status` on both single-nozzle and multi-nozzle printers. With many filaments Bambu Studio grows the prime tower (about 19 mm x the square root of the filament count, larger for thin layers), so `pack` moves the tower back onto the plate when needed and `audit` checks parts against the larger footprint.
 
 ### Bambu Lab A1 (AMS lite)
 
@@ -695,11 +695,12 @@ python3 tools/check_with_bambu_studio.py --bambu-studio /path/to/bambu-studio --
 
 ## Contributors
 
-Thank you to the community contributors who expanded printer support across the Bambu Lab lineup:
+Thank you to the community contributors who helped expand and improve Panda Panda Panda:
 
 - [@drake](https://github.com/drake) (Jonathan Drake) - Bambu Lab H2D dual-nozzle profile, official H2D template, per-nozzle reach, and global multi-AMS numbering ([#5](https://github.com/mvanhorn/panda-panda-panda/pull/5), [#6](https://github.com/mvanhorn/panda-panda-panda/pull/6))
 - [@bcanata](https://github.com/bcanata) (Buğra Canata) - Bambu Lab A1 profile, official A1 template, and live AMS lite readiness and zero-weight findings ([#9](https://github.com/mvanhorn/panda-panda-panda/pull/9), [#15](https://github.com/mvanhorn/panda-panda-panda/pull/15))
 - [@mgalpert](https://github.com/mgalpert) (Michael Galpert) - Bambu Lab H2C profile, Vortek hotend rack support, `0.2`/`0.4`/`0.6`/`0.8` mm H2C nozzle templates, multi-AMS template growth, external spool support, H2D nozzle-slot fix, and Bambu Studio CLI test harness ([#18](https://github.com/mvanhorn/panda-panda-panda/pull/18), [#19](https://github.com/mvanhorn/panda-panda-panda/pull/19))
+- [@CrowBe](https://github.com/CrowBe) (Ben Crow) - Bambu Lab X2D dual-nozzle profile, official `0.4 mm` X2D template, asymmetric main/auxiliary reach and prime-tower boundary tests, and Bambu Studio CLI slice coverage ([#25](https://github.com/mvanhorn/panda-panda-panda/issues/25), [#34](https://github.com/mvanhorn/panda-panda-panda/pull/34))
 
 ## License
 
