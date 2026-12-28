@@ -697,3 +697,56 @@ def test_build_printer_template_spec_handles_existing_nozzle_suffix() -> None:
         assert x2d_spec["filament"] == f"Bambu PLA Basic @BBL X2D {size} nozzle"
         h2c_spec = build_printer_template.template_spec("h2c", size)
         assert h2c_spec["filament"] == f"Bambu PLA Basic @BBL H2C {size} nozzle"
+
+
+def test_x2d_02_nozzle_preserves_flow_limits_with_slot_materials(tmp_path: Path) -> None:
+    """slot_materials and non-PLA material presets must never overwrite 0.2 mm / Bowden volumetric flow limits."""
+    # 1. Even `slot_materials={"1": "pla"}` on X2D 0.2 mm must keep main=2 and auxiliary(Bowden)=0.5.
+    out_pla = tmp_path / "x2d_02_slot_pla.3mf"
+    bambu_3mf_pack.pack_from_manifest(
+        _manifest(tmp_path, [1, 5], slot_materials={"1": "pla"}),
+        out_pla,
+        printer="x2d",
+        nozzle="0.2",
+        filament_nozzles="1:M,5:A",
+    )
+    proj_pla = _project(out_pla)
+    assert proj_pla["filament_max_volumetric_speed"] == ["2", "2", "0.5", "0.5"] * 8
+
+    # 2. Mixed PLA + PETG-HF on X2D 0.2 mm applies PETG temps while keeping 0.2 mm / Bowden flow caps.
+    out_mix = tmp_path / "x2d_02_slot_petg.3mf"
+    bambu_3mf_pack.pack_from_manifest(
+        _manifest(tmp_path, [1, 5], slot_materials={"1": "pla", "5": "petg-hf"}),
+        out_mix,
+        printer="x2d",
+        nozzle="0.2",
+        filament_nozzles="1:M,5:A",
+    )
+    proj_mix = _project(out_mix)
+    assert proj_mix["filament_type"][0] == "PLA" and proj_mix["filament_type"][4] == "PETG"
+    assert proj_mix["nozzle_temperature"][16:20] == ["245"] * 4
+    assert proj_mix["filament_max_volumetric_speed"] == ["2", "2", "0.5", "0.5"] * 8
+
+    # 3. On X2D 0.4 mm, PLA keeps per-variant High Flow / Bowden speeds while a slower material caps down.
+    out_04 = tmp_path / "x2d_04_slot_silk.3mf"
+    bambu_3mf_pack.pack_from_manifest(
+        _manifest(tmp_path, [1, 5], slot_materials={"1": "pla", "5": "pla-silk"}),
+        out_04,
+        printer="x2d",
+        nozzle="0.4",
+        filament_nozzles="1:M,5:A",
+    )
+    proj_04 = _project(out_04)
+    assert proj_04["filament_max_volumetric_speed"][:6] == ["21", "40", "40", "21", "30", "21"]
+    assert proj_04["filament_max_volumetric_speed"][24:30] == ["12"] * 6
+
+    # 4. H2C 0.2 mm also preserves its 2 mm^3/s limit when slot_materials is supplied.
+    out_h2c = tmp_path / "h2c_02_slot_pla.3mf"
+    bambu_3mf_pack.pack_from_manifest(
+        _manifest(tmp_path, [1], slot_materials={"1": "pla"}),
+        out_h2c,
+        printer="h2c",
+        nozzle="0.2",
+        filament_nozzles="1:R",
+    )
+    assert _project(out_h2c)["filament_max_volumetric_speed"] == ["2", "2"] * 8

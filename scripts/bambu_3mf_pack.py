@@ -543,6 +543,35 @@ def _set_per_filament_slot_value(proj: Dict[str, Any], key: str, slot_idx: int, 
         arr[start + sub] = value
 
 
+def _set_per_filament_slot_max_volumetric_speed(
+    proj: Dict[str, Any], slot_idx: int, n_fil: int, value: str, *, keep_existing: bool = False
+) -> None:
+    """Update one slot's filament_max_volumetric_speed without raising diameter- or nozzle-specific template limits.
+
+    When `keep_existing` is True (PLA matching the template baseline), positive template values are preserved
+    verbatim (keeping 0.2 mm, Bowden, and High Flow variant limits intact). Otherwise each variant is capped at
+    `min(existing, value)` so smaller nozzles never inherit 0.4 mm flow rates.
+    """
+    arr = proj.get("filament_max_volumetric_speed")
+    if not isinstance(arr, list) or n_fil <= 0 or len(arr) < n_fil or len(arr) % n_fil != 0:
+        return
+    try:
+        target = float(value)
+    except (TypeError, ValueError):
+        target = 0.0
+    stride = len(arr) // n_fil
+    start = slot_idx * stride
+    for sub in range(stride):
+        idx = start + sub
+        try:
+            cur_val = float(arr[idx])
+        except (TypeError, ValueError):
+            cur_val = 0.0
+        if cur_val > 0.0 and (keep_existing or (target > 0.0 and cur_val <= target)):
+            continue
+        arr[idx] = value
+
+
 def _apply_material_presets(
     proj: Dict[str, Any],
     profile: bambu_printers.PrinterProfile,
@@ -581,6 +610,7 @@ def _apply_material_presets(
             slot_num = slot_idx + 1
             mkey = per_slot.get(slot_num, default_key)
             spec = MATERIAL_PRESETS[mkey]
+            was_pla_slot = _project_filament_type(proj, slot_num).upper() == "PLA"
             if "filament_type" not in overrides:
                 _set_per_filament_slot_value(proj, "filament_type", slot_idx, n_fil, spec["filament_type"])
             if "nozzle_temperature" not in overrides:
@@ -598,8 +628,12 @@ def _apply_material_presets(
             if "filament_density" not in overrides:
                 _set_per_filament_slot_value(proj, "filament_density", slot_idx, n_fil, spec["filament_density"])
             if "filament_max_volumetric_speed" not in overrides:
-                _set_per_filament_slot_value(
-                    proj, "filament_max_volumetric_speed", slot_idx, n_fil, spec["filament_max_volumetric_speed"]
+                _set_per_filament_slot_max_volumetric_speed(
+                    proj,
+                    slot_idx,
+                    n_fil,
+                    spec["filament_max_volumetric_speed"],
+                    keep_existing=(mkey == "pla" and was_pla_slot),
                 )
             if "filament_flow_ratio" not in overrides:
                 _set_per_filament_slot_value(proj, "filament_flow_ratio", slot_idx, n_fil, spec["filament_flow_ratio"])
